@@ -68,10 +68,10 @@ final class LemwincherUITests: XCTestCase {
             sleep(6)
             snapshot("11-carte")
             // Toucher un magasin : fiche rapide avec « Rayons et prix sur le site ».
-            let marker = app.maps.firstMatch.descendants(matching: .any)
+            let markers = app.maps.firstMatch.descendants(matching: .any)
                 .matching(NSPredicate(format: "label CONTAINS[c] 'Carrefour' OR label CONTAINS[c] 'Aldi' OR label CONTAINS[c] 'Monoprix' OR label CONTAINS[c] 'Lidl'"))
-                .firstMatch
-            if marker.waitForExistence(timeout: 5) && marker.isHittable {
+            if markers.firstMatch.waitForExistence(timeout: 10),
+               let marker = markers.allElementsBoundByIndex.first(where: { $0.isHittable }) {
                 marker.tap()
                 if element("storeQuickDetail").waitForExistence(timeout: 5) {
                     sleep(1)
@@ -81,6 +81,7 @@ final class LemwincherUITests: XCTestCase {
                 }
             } else {
                 dump("11-reperes")
+                XCTFail("la grande carte s'ouvre sans magasin")
             }
             goBack()
         }
@@ -89,6 +90,11 @@ final class LemwincherUITests: XCTestCase {
             _ = element("fuelStationFirst").waitForExistence(timeout: 40)
             sleep(3)
             snapshot("12-carburants")
+            if tap("fuelMap", optional: true) {
+                sleep(6)
+                snapshot("12a-carte-stations")
+                goBack()
+            }
             if tap("fuelStationFirst", optional: true) {
                 sleep(2)
                 snapshot("12b-station")
@@ -107,9 +113,7 @@ final class LemwincherUITests: XCTestCase {
             goBack()
         }
 
-        let row = element("storeRow")
-        reveal(row, swipes: 10)
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "des magasins autour du Capitole")
+        XCTAssertNotNil(find("storeRow", timeout: 30), "des magasins autour du Capitole")
         snapshot("15-magasins")
         if tap("storeRow") {
             sleep(5)
@@ -564,9 +568,7 @@ final class LemwincherUITests: XCTestCase {
     /// et le parcours échoue (sauf `optional` : ce qui dépend d'un site ou d'un serveur).
     @discardableResult
     private func tap(_ identifier: String, timeout: TimeInterval = 8, optional: Bool = false) -> Bool {
-        let target = element(identifier)
-        if !target.waitForExistence(timeout: timeout) || !target.isHittable { reveal(target) }
-        guard target.exists, target.isHittable else {
+        guard let target = find(identifier, timeout: timeout) else {
             snapshot("introuvable-\(identifier)")
             dump("introuvable-\(identifier)")
             if !optional { XCTFail("« \(identifier) » introuvable") }
@@ -575,6 +577,22 @@ final class LemwincherUITests: XCTestCase {
         target.tap()
         sleep(1)
         return true
+    }
+
+    /// Cherche un élément touchable là où l'on est, puis plus bas, puis plus haut dans la page.
+    private func find(_ identifier: String, timeout: TimeInterval) -> XCUIElement? {
+        let first = element(identifier)
+        _ = first.waitForExistence(timeout: timeout)
+        if let found = touchable(identifier) { return found }
+        reveal(first)
+        if let found = touchable(identifier) { return found }
+        backToTop(first)
+        return touchable(identifier)
+    }
+
+    /// Un même identifiant peut servir deux fois dans une page : le premier qu'on peut toucher.
+    private func touchable(_ identifier: String) -> XCUIElement? {
+        app.descendants(matching: .any).matching(identifier: identifier).allElementsBoundByIndex.first { $0.isHittable }
     }
 
     private func tapSegment(_ label: String) -> Bool {

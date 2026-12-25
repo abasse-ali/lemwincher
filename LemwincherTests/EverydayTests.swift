@@ -119,6 +119,22 @@ final class EverydayTests: XCTestCase {
         XCTAssertGreaterThan(alone.span.latitudeDelta, 0.005, "jamais collée au sol")
     }
 
+    /// La grande carte est plus haute que large : les magasins à l'est et à l'ouest doivent y être aussi.
+    func testBigMapOpensOnEveryStore() throws {
+        XCTAssertNil(MapPins.start(around: nil, covering: [capitole]), "sans position, la carte choisit elle-même")
+        let here = CLLocation(latitude: capitole.latitude, longitude: capitole.longitude)
+        let stores = [CLLocationCoordinate2D(latitude: 43.6046, longitude: 1.4800),
+                      CLLocationCoordinate2D(latitude: 43.6040, longitude: 1.4100),
+                      CLLocationCoordinate2D(latitude: 43.6200, longitude: 1.4433)]
+        let region = try XCTUnwrap(MapPins.start(around: here, covering: stores))
+        XCTAssertEqual(region.center.latitude, capitole.latitude, accuracy: 0.0001)
+        for store in stores {
+            XCTAssertLessThan(abs(store.latitude - region.center.latitude), region.span.latitudeDelta / 2)
+            XCTAssertLessThan(abs(store.longitude - region.center.longitude), region.span.longitudeDelta / 2)
+        }
+        XCTAssertGreaterThan(region.span.latitudeDelta, region.span.longitudeDelta, "aux proportions de l'écran")
+    }
+
     // MARK: Prix
 
     func testTheLowestRealPriceOfEachMonth() {

@@ -108,6 +108,7 @@ struct ProductCompareView: View {
                 }
             }
         }
+        .startsAtTop()
         .navigationTitle("Comparatif")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

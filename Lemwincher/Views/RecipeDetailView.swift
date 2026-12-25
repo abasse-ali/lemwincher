@@ -53,6 +53,7 @@ struct RecipeDetailView: View {
             stepsSection
             pricesSection
         }
+        .startsAtTop()
         .navigationTitle(recipe.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

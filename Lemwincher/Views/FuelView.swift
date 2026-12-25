@@ -16,11 +16,6 @@ struct FuelView: View {
         let list = sortByDistance ? Self.sortedByDistance(ranked, from: reference) : ranked
 
         List {
-            Section {
-                FuelTypePicker(selection: $bindable.state.settings.fuelType)
-                    .clearListRow(top: 0, bottom: 0)
-            }
-
             if let best = ranked.first, let price = best.price(for: fuel)?.value {
                 Section {
                     if let center = reference?.coordinate {
@@ -74,6 +69,12 @@ struct FuelView: View {
                 Text("Prix officiels des stations (prix-carburants.gouv.fr)\(model.fuelUpdated.map { ", chargés " + Fmt.ago($0) } ?? "").")
             }
         }
+        .startsAtTop()
+        // Toujours sous la main, et d'un bord à l'autre de l'écran (une ligne de liste couperait la dernière puce).
+        .safeAreaBar(edge: .top) {
+            FuelTypePicker(selection: $bindable.state.settings.fuelType)
+                .padding(.vertical, 6)
+        }
         .navigationTitle("Carburants")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $showMap) { FuelMapView() }
@@ -118,7 +119,7 @@ struct FuelView: View {
                 Text(Fmt.join(best.title, model.referenceLocation.map { Fmt.distance(best.location.distance(from: $0)) }))
                     .font(.subheadline)
                 if saving >= 0.5 {
-                    Text("\(Fmt.price(saving, "EUR")) de moins qu'au prix moyen pour un plein de 50 L")
+                    Text("\(Fmt.price(saving, "EUR")) de moins que la moyenne pour 50\(Fmt.nbsp)L")
                         .font(.footnote)
                         .foregroundStyle(Color.brand)
                 }
@@ -153,9 +154,17 @@ struct FuelPin: View {
 /// La grande carte des stations : un prix touché ouvre la fiche de la station.
 struct FuelMapView: View {
     @Environment(AppModel.self) private var model
-    @State private var camera: MapCameraPosition = .automatic
+    @State private var camera: MapCameraPosition
     @State private var region: MKCoordinateRegion?
     @State private var selectedID: Int?
+
+    init() {
+        let model = AppModel.shared
+        let ranked = FuelStats.ranked(model.fuelStations, fuel: model.settings.fuelType)
+        let start = MapPins.start(around: model.referenceLocation, covering: ranked.map(\.coordinate))
+        _region = State(initialValue: start)
+        _camera = State(initialValue: start.map { .region($0) } ?? .automatic)
+    }
 
     var body: some View {
         let fuel = model.settings.fuelType
@@ -180,12 +189,6 @@ struct FuelMapView: View {
                 MapCompass()
             }
             .onMapCameraChange(frequency: .onEnd) { region = $0.region }
-            .onAppear {
-                guard region == nil, let center = model.referenceLocation?.coordinate else { return }
-                let near = MapPins.region(around: center, covering: ranked.map(\.coordinate), size: proxy.size)
-                region = near
-                camera = .region(near)
-            }
         }
         .navigationTitle("\(fuel.label) autour de moi")
         .navigationBarTitleDisplayMode(.inline)
@@ -203,15 +206,20 @@ struct FuelTypePicker: View {
     @Binding var selection: FuelType
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(FuelType.allCases) { fuel in
-                    Chip(title: fuel.label, selected: selection == fuel) { selection = fuel }
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(FuelType.allCases) { fuel in
+                        Chip(title: fuel.label, selected: selection == fuel) { selection = fuel }
+                            .id(fuel)
+                    }
                 }
             }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            // Le carburant choisi est visible, même en bout de barre (GPLc).
+            .onAppear { proxy.scrollTo(selection, anchor: .center) }
         }
-        .scrollIndicators(.hidden)
-        .scrollClipDisabled()
     }
 }
 
@@ -315,6 +323,7 @@ struct FuelStationDetailView: View {
                 }
             }
         }
+        .startsAtTop()
         .navigationTitle(station.title)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showExpense) {

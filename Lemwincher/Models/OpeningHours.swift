@@ -158,7 +158,8 @@ struct OpeningHours: Hashable {
 
     static func clock(of date: Date, calendar: Calendar) -> String {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
-        return clock((parts.hour ?? 0) * 60 + (parts.minute ?? 0))
+        let minutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        return clock(minutes == 0 ? 1440 : minutes)
     }
 
     // MARK: Analyse du texte OpenStreetMap

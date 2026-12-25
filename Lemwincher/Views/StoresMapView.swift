@@ -125,9 +125,19 @@ struct StoresMapView: View {
     /// Ouvre la fiche complète d'un magasin.
     let open: (Store) -> Void
 
-    @State private var camera: MapCameraPosition = .automatic
+    /// Cadrée dès le départ sur les magasins les plus proches : en « automatique », la carte se collerait sur le
+    /// domicile, seul repère connu à cet instant, et y resterait.
+    @State private var camera: MapCameraPosition
     @State private var region: MKCoordinateRegion?
     @State private var selectedID: String?
+
+    init(open: @escaping (Store) -> Void) {
+        self.open = open
+        let model = AppModel.shared
+        let start = MapPins.start(around: model.referenceLocation, covering: model.visibleStores.prefix(15).map(\.coordinate))
+        _region = State(initialValue: start)
+        _camera = State(initialValue: start.map { .region($0) } ?? .automatic)
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -147,12 +157,6 @@ struct StoresMapView: View {
                 MapCompass()
             }
             .onMapCameraChange(frequency: .onEnd) { region = $0.region }
-            .onAppear {
-                guard region == nil, let center = model.referenceLocation?.coordinate else { return }
-                let near = MapPins.region(around: center, covering: model.visibleStores.prefix(15).map(\.coordinate), size: proxy.size)
-                region = near
-                camera = .region(near)
-            }
         }
         .navigationTitle("Carte")
         .navigationBarTitleDisplayMode(.inline)

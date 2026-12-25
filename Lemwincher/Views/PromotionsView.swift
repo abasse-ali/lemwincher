@@ -160,6 +160,7 @@ struct PromotionsView: View {
                 }
             }
         }
+        .startsAtTop()
         .navigationTitle("Promos")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Produit, marque ou magasin")

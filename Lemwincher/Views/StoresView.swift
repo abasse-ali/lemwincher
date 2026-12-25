@@ -167,6 +167,7 @@ struct StoresView: View {
                 NavigationLink(value: StoresRoute.promotions) {
                     LabeledContent("Promos", value: model.promosLoading ? "Recherche…" : "Aucune en ce moment")
                 }
+                .accessibilityIdentifier("allPromosLink")
             } else {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
@@ -299,8 +300,10 @@ struct StoresView: View {
                 .padding(.bottom, 4)
             }
         } footer: {
-            if model.storesWithUnknownHours > 0 {
-                Text("\(model.storesWithUnknownHours) magasins aux horaires inconnus sont masqués.")
+            let hidden = model.storesWithUnknownHours
+            if hidden > 0 {
+                Text(hidden == 1 ? "1 magasin aux horaires inconnus est masqué."
+                                 : "\(hidden) magasins aux horaires inconnus sont masqués.")
             } else if let source = model.storesSource {
                 Text("Source : \(source).")
             }

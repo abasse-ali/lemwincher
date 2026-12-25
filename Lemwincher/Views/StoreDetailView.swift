@@ -31,6 +31,7 @@ struct StoreDetailView: View {
             }
             pricesSection(observations)
         }
+        .startsAtTop()
         .searchable(text: $filter, prompt: "Chercher un produit")
         .navigationTitle(store.name)
         .navigationBarTitleDisplayMode(.inline)

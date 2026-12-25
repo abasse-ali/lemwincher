@@ -142,7 +142,8 @@ struct InstallationPage: View {
                     }
                     .disabled(searching)
                 }
-                AltStoreLink()
+                // « Installer avec AltStore » ouvre déjà la même page.
+                if UpdateWatch.shared.available == nil || !UpdateWatch.shared.hasAltStore { AltStoreLink() }
             }
 
             if renewal != nil {

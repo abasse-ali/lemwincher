@@ -141,6 +141,8 @@ final class OpeningHoursTests: XCTestCase {
         XCTAssertEqual(OpeningHours.clock(1200), "20h")
         XCTAssertEqual(OpeningHours.clock(1440), "minuit")
         XCTAssertEqual(OpeningHours.clock(1560), "2h")
+        let midnight = Calendar.current.startOfDay(for: Date())
+        XCTAssertEqual(OpeningHours.clock(of: midnight, calendar: .current), "minuit", "« ferme à minuit », pas « à 0h »")
     }
 
     func testStoreUsesOpeningHours() {

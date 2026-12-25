@@ -67,7 +67,10 @@ struct BudgetStatusIntent: AppIntent {
         let currency = model.settings.currency
         let message: String
         if summary.remaining >= 0 {
-            message = "Il vous reste \(Fmt.price(summary.remaining, currency)) sur \(Fmt.price(summary.budget, currency)) pour \(summary.daysLeft) jours, soit \(Fmt.price(summary.dailyAllowance, currency)) par jour."
+            let left = "Il vous reste \(Fmt.price(summary.remaining, currency)) sur \(Fmt.price(summary.budget, currency))"
+            message = summary.daysLeft > 1
+                ? "\(left) pour \(summary.daysLeft) jours, soit \(Fmt.price(summary.dailyAllowance, currency)) par jour."
+                : "\(left) pour aujourd'hui, dernier jour du mois."
         } else {
             message = "Votre budget de \(Fmt.price(summary.budget, currency)) est dépassé de \(Fmt.price(-summary.remaining, currency)) ce mois-ci."
         }

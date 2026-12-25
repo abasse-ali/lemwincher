@@ -119,12 +119,13 @@ struct RayonView: View {
                 }
             } header: {
                 if mode == .all && total > 0 {
-                    Text("\(Fmt.count(total)) produits")
+                    Text(total == 1 ? "1 produit" : "\(Fmt.count(total)) produits")
                 } else if mode == .cheapest && !cheapest.isEmpty {
                     Text("Prix les plus bas au kilo ou au litre")
                 }
             }
         }
+        .startsAtTop()
         .navigationTitle(rayon.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filter, prompt: "Chercher dans \(rayon.name.lowercased())")

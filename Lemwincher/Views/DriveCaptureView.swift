@@ -297,8 +297,9 @@ struct DriveCaptureView: View {
                 }
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 ToolbarItem(placement: .bottomBar) {
-                    Button("Lire les prix", systemImage: "text.viewfinder", action: capture)
-                        .labelStyle(.titleAndIcon)
+                    // Sans icône : avec les deux, la barre ne montrerait qu'elle.
+                    Button("Lire les prix", action: capture)
+                        .fontWeight(.semibold)
                         .buttonStyle(.glassProminent)
                         .tint(Color.brandFill)
                         .disabled(session.running)

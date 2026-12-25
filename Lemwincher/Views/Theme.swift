@@ -59,6 +59,11 @@ extension View {
             .listRowInsets(EdgeInsets(top: top, leading: 0, bottom: bottom, trailing: 0))
             .listRowSeparator(.hidden)
     }
+
+    /// Page dont le premier élément n'a pas de titre : il se pose juste sous la barre, sans la place prévue pour un titre.
+    func startsAtTop() -> some View {
+        contentMargins(.top, 8, for: .scrollContent)
+    }
 }
 
 /// Une carte entière qu'on touche : elle s'enfonce un peu sous le doigt.

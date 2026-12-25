@@ -30,14 +30,24 @@ enum MapPins {
         }
     }
 
-    /// Zone centrée sur `center` qui contient tous les points (au moins 1,2 km de côté).
+    /// Ce que montre une grande carte en s'ouvrant (nil tant qu'on ne sait pas où l'on est).
+    static func start(around center: CLLocation?, covering points: [CLLocationCoordinate2D]) -> MKCoordinateRegion? {
+        center.map { region(around: $0.coordinate, covering: points, size: CGSize(width: 393, height: 640)) }
+    }
+
+    /// La plus petite zone centrée sur `center`, aux proportions de la carte, qui contient tous les points
+    /// (au moins 1,2 km de haut).
     static func region(around center: CLLocationCoordinate2D, covering points: [CLLocationCoordinate2D],
                        size: CGSize) -> MKCoordinateRegion {
-        let here = CLLocation(latitude: center.latitude, longitude: center.longitude)
-        let farthest = points.map { here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) }.max() ?? 0
+        let middle = MKMapPoint(center)
+        let meters = MKMetersPerMapPointAtLatitude(center.latitude)
+        let ratio = max(size.width / max(size.height, 1), 0.5)
         // Un peu de marge : un repère au bord reste entier.
-        let height = max(farthest * 2.4, 1200)
-        let width = height * max(size.width / max(size.height, 1), 0.5)
-        return MKCoordinateRegion(center: center, latitudinalMeters: height, longitudinalMeters: width)
+        let margin = 2.4
+        var height = 1200.0
+        for point in points.map({ MKMapPoint($0) }) {
+            height = max(height, abs(point.y - middle.y) * meters * margin, abs(point.x - middle.x) * meters * margin / ratio)
+        }
+        return MKCoordinateRegion(center: center, latitudinalMeters: height, longitudinalMeters: height * ratio)
     }
 }

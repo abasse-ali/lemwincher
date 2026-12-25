@@ -103,6 +103,7 @@ struct ValueCompareView: View {
                 }
             }
         }
+        .startsAtTop()
         .navigationTitle("Comparer")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
