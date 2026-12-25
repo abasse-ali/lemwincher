@@ -55,7 +55,7 @@ struct OPProduct: Decodable {
         let finalCode = override ?? code
         return Product(code: finalCode,
                        name: productName?.nilIfBlank ?? finalCode,
-                       brand: brands?.nilIfBlank,
+                       brand: Product.mainBrand(brands),
                        quantity: quantity?.nilIfBlank,
                        imageURL: imageUrl,
                        unitQuantity: productQuantity,
@@ -183,7 +183,6 @@ struct OPPrice: Decodable {
 
 struct OPSession: Decodable {
     let accessToken: String
-    let userId: String?
 }
 
 struct OPCreated: Decodable {
@@ -220,6 +219,22 @@ enum OpenPricesAPI {
             "size": "100",
         ])
         return page.items
+    }
+
+    /// Prix de plusieurs produits autour d'un point, quatre demandes à la fois. Un produit absent du résultat
+    /// n'a pas eu de réponse.
+    static func pricesNear(productCodes: [String], lat: Double, lon: Double, radiusKm: Double) async -> [String: [OPPrice]] {
+        await withTaskGroup(of: (String, [OPPrice]?).self, returning: [String: [OPPrice]].self) { group in
+            var found: [String: [OPPrice]] = [:]
+            for (index, code) in productCodes.enumerated() {
+                if index >= 4, let (done, prices) = await group.next() { found[done] = prices }
+                group.addTask {
+                    (code, try? await pricesNear(productCode: code, lat: lat, lon: lon, radiusKm: radiusKm))
+                }
+            }
+            for await (code, prices) in group { found[code] = prices }
+            return found
+        }
     }
 
     /// Prix d'un produit partout (12 derniers mois) : sert aux estimations par enseigne.
@@ -471,7 +486,7 @@ enum OpenFoodFactsAPI {
               let name = p.productNameFr?.nilIfBlank ?? p.productName?.nilIfBlank else { return nil }
         return Product(code: code,
                        name: name,
-                       brand: p.brands?.nilIfBlank,
+                       brand: Product.mainBrand(p.brands),
                        quantity: p.quantity?.nilIfBlank,
                        imageURL: p.imageFrontSmallUrl ?? p.imageSmallUrl,
                        unitQuantity: p.productQuantity,

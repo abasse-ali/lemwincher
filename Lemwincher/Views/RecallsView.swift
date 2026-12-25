@@ -25,7 +25,8 @@ struct RecallsView: View {
     private var myRecalledProducts: [RecalledProduct] {
         var seen = Set<String>()
         var result: [RecalledProduct] = []
-        let products = model.state.shoppingList.map(\.product) + model.state.watchlist.map(\.product) + model.state.recentProducts
+        let products = model.state.shoppingList.map(\.pricedProduct) + model.state.watchlist.map(\.product)
+            + model.state.recentProducts
         for product in products where !seen.contains(product.code) {
             seen.insert(product.code)
             if let recall = model.recall(for: product.code) {
@@ -54,11 +55,9 @@ struct RecallsView: View {
                         Text("Chargement des rappels…").foregroundStyle(.secondary)
                     }
                 }
-                if let error = model.recallsError {
-                    Text(error).font(.footnote).foregroundStyle(.secondary)
-                }
+                if let error = model.recallsError { TroubleLabel(text: error) }
                 if !model.recallsLoading && list.isEmpty && model.recallsError == nil {
-                    Text(filter.trimmed.isEmpty ? "Aucun rappel alimentaire ces 30 derniers jours." : "Aucun rappel ne correspond.")
+                    Text(filter.trimmed.isEmpty ? "Aucun rappel ces 30 derniers jours." : "Aucun rappel ne correspond.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(list) { recall in
@@ -71,7 +70,7 @@ struct RecallsView: View {
             } header: {
                 Text(headerText(count: list.count))
             } footer: {
-                Text("Source : RappelConso, le site officiel des rappels de produits (DGCCRF / DGAL). Un rappel concerne des lots précis : vérifiez le numéro de lot et la date sur l'emballage.")
+                Text("Un rappel concerne des lots précis : vérifiez le numéro sur l'emballage. Source : RappelConso.")
             }
         }
         .searchable(text: $filter, prompt: "Produit, marque ou rayon")
@@ -79,7 +78,7 @@ struct RecallsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.refreshRecalls()
-            await model.checkRecalls(for: model.state.shoppingList.map(\.product.code)
+            await model.checkRecalls(for: model.state.shoppingList.map(\.pricedProduct.code)
                                      + model.state.watchlist.map(\.id)
                                      + model.state.recentProducts.map(\.code))
         }
@@ -87,8 +86,8 @@ struct RecallsView: View {
     }
 
     private func headerText(count: Int) -> String {
-        let place = model.departmentName.map { "vendus en \($0) ou dans toute la France" } ?? "en France"
-        return "\(count) rappel\(count > 1 ? "s" : "") alimentaire\(count > 1 ? "s" : "") (30 jours), \(place)"
+        let place = model.departmentName ?? "France"
+        return "\(place), 30 derniers jours : \(count) rappel\(count > 1 ? "s" : "")"
     }
 }
 
@@ -96,23 +95,22 @@ struct RecallRow: View {
     let recall: Recall
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            ProductThumb(url: recall.imageURL, size: 52)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(recall.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                Text(Fmt.join(recall.brand, recall.published.map { Fmt.day($0) }))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        HStack(spacing: 12) {
+            ProductThumb(url: recall.imageURL, size: 56, name: recall.title)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(recall.title).lineLimit(2)
                 if let reason = recall.reason {
                     Text(reason)
-                        .font(.caption)
-                        .foregroundStyle(Color.red)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+                Text(Fmt.join(recall.brand, recall.published.map { Fmt.day($0) }))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
-        .padding(.vertical, 2)
     }
 }
 
@@ -122,76 +120,68 @@ struct RecallDetailView: View {
     var body: some View {
         List {
             Section {
-                if let url = recall.imageURL.flatMap(URL.init(string:)) {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFit()
-                        } else {
-                            Color(.secondarySystemBackground)
+                HStack(alignment: .top, spacing: 16) {
+                    ProductThumb(url: recall.imageURL, size: 104, name: recall.title)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(recall.title)
+                            .font(.title3.bold())
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let brand = recall.brand {
+                            Text(brand).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        if let published = recall.published {
+                            Text("Rappelé le \(published.formatted(.dateTime.day().month(.wide).year().locale(Fmt.french)))")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 220)
-                    .listRowInsets(EdgeInsets())
+                    Spacer(minLength: 0)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(recall.title).font(.title3.bold())
-                    if let brand = recall.brand {
-                        Text(brand).foregroundStyle(.secondary)
-                    }
-                    if let published = recall.published {
-                        Text("Rappel publié le \(published.formatted(date: .long, time: .omitted))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.vertical, 4)
+                .card()
+                .clearListRow(top: 0, bottom: 0)
             }
 
             if let reason = recall.reason {
-                Section("Motif du rappel") {
-                    Text(reason)
-                    if let risks = recall.risks {
-                        Label(risks, systemImage: "cross.case").foregroundStyle(Color.red)
-                    }
+                Section {
+                    AlertRow(symbol: "exclamationmark.triangle.fill", tone: .alert, title: reason,
+                             text: recall.risks ?? "Ne le consommez pas.")
                 }
             }
 
             if !recall.lots.isEmpty {
                 Section("Lots concernés") {
                     ForEach(recall.lots, id: \.self) { lot in
-                        Text(lot).font(.callout.monospacedDigit())
+                        Text(lot).monospacedDigit()
                     }
                 }
             }
 
             if !recall.advice.isEmpty {
                 Section("Que faire ?") {
-                    ForEach(recall.advice, id: \.self) { advice in
-                        Label(advice, systemImage: "checkmark.circle")
-                    }
+                    ForEach(recall.advice, id: \.self) { advice in Text(advice) }
                     if let compensation = recall.compensation {
-                        Label("Compensation : \(compensation)", systemImage: "eurosign.circle")
+                        LabeledContent("Compensation", value: compensation)
                     }
                 }
             }
 
-            Section("Où ?") {
-                if let distributors = recall.distributors {
-                    LabeledContent("Distributeurs", value: distributors)
-                }
-                if let zone = recall.zone {
-                    Text("Zone de vente : " + zone.replacingOccurrences(of: "|", with: ", "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(6)
+            if recall.distributors != nil || recall.zone != nil {
+                Section("Vendu") {
+                    if let distributors = recall.distributors {
+                        Text("Chez \(distributors)")
+                    }
+                    if let zone = recall.zone {
+                        Text(zone.replacingOccurrences(of: "|", with: ", "))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(6)
+                    }
                 }
             }
 
             if let page = recall.pageURL.flatMap(URL.init(string:)) {
                 Section {
                     Link(destination: page) {
-                        Label("Voir la fiche officielle RappelConso", systemImage: "safari")
+                        Label("Voir la fiche officielle", systemImage: "safari")
                     }
                 }
             }

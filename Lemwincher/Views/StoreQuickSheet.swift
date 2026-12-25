@@ -18,60 +18,35 @@ enum StoreBrowserRequest: Identifiable {
     }
 }
 
-/// Boutons « Rayons et prix sur le site » d'un magasin (carte, fiche du magasin).
-struct StoreSiteButtons: View {
+/// Ouvre le site d'un magasin dans l'app, pour voir ses rayons et en lire les prix.
+struct StoreSiteButton: View {
     @Environment(AppModel.self) private var model
     let store: Store
     @Binding var request: StoreBrowserRequest?
-    var prominent = true
 
     var body: some View {
         if let site = DriveSite.forStore(store) {
-            siteButton(title: "Rayons et prix sur le site \(site.name)", siteID: site.id) {
-                request = .chain(site)
-            }
+            button("Prix sur le site \(site.name)", siteID: site.id, opens: .chain(site))
         } else if let website = store.websiteURL {
-            siteButton(title: "Rayons et prix sur le site du magasin",
-                       siteID: DriveSite.custom(for: store, url: website).id) {
-                request = .website(website)
-            }
-        } else {
-            Label("Pas de site de courses connu pour ce magasin.", systemImage: "safari")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            button("Prix sur le site du magasin", siteID: DriveSite.custom(for: store, url: website).id, opens: .website(website))
         }
     }
 
-    /// Le bouton du site, et la page où il reprend pour ce magasin (son drive, son dernier rayon).
-    @ViewBuilder
-    private func siteButton(title: String, siteID: String, action: @escaping () -> Void) -> some View {
-        let page = model.sitePage(for: store, siteID: siteID)
-        VStack(alignment: .leading, spacing: 6) {
-            button(title: title, symbol: "safari.fill", action: action)
-                .accessibilityIdentifier("storeSiteButton")
-            if let page {
-                Label("Reprend à « \(page.displayTitle) » (\(Fmt.day(page.updated)))", systemImage: "clock.arrow.circlepath")
-                    .labelStyle(.titleAndIcon)
-                    .font(.caption)
+    /// Le bouton, et la page où il reprend pour ce magasin (son drive, son dernier rayon).
+    private func button(_ title: String, siteID: String, opens: StoreBrowserRequest) -> some View {
+        VStack(spacing: 8) {
+            Button {
+                request = opens
+            } label: {
+                WideLabel(title: title, systemImage: "safari")
+            }
+            .primaryButton()
+            .accessibilityIdentifier("storeSiteButton")
+            if let page = model.sitePage(for: store, siteID: siteID) {
+                Text("Reprend à « \(page.displayTitle) »")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func button(title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        if prominent {
-            Button(action: action) {
-                Label(title, systemImage: symbol)
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(Color.brand)
-        } else {
-            Button(action: action) {
-                Label(title, systemImage: symbol)
+                    .lineLimit(1)
             }
         }
     }
@@ -109,65 +84,51 @@ struct StoreQuickSheet: View {
     @State private var browser: StoreBrowserRequest?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let favorite = model.isFavorite(store)
+        VStack(spacing: 18) {
             HStack(alignment: .top, spacing: 12) {
                 StoreLogo(url: store.displayLogoURL, size: 52, chainKey: store.chainKey)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(store.name)
                         .font(.title3.bold())
                         .lineLimit(2)
-                    let details = Fmt.join(store.address,
-                                           store.distance(from: model.referenceLocation).map { "à \(Fmt.distance($0))" })
+                    let details = Fmt.join(store.distance(from: model.referenceLocation).map { Fmt.distance($0) }, store.address)
                     if !details.isEmpty {
                         Text(details)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                            .lineLimit(1)
                     }
                     if let hours = store.hours {
                         OpenStatusLabel(hours: hours)
                     }
                 }
                 Spacer(minLength: 0)
-                Button {
-                    model.toggleFavorite(store)
-                } label: {
-                    Image(systemName: model.isFavorite(store) ? "star.fill" : "star")
-                        .font(.title3)
-                        .foregroundStyle(model.isFavorite(store) ? Color.yellow : Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(model.isFavorite(store) ? "Retirer de mes magasins" : "Ajouter à mes magasins")
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Fermer")
-                .accessibilityIdentifier("closeQuickSheet")
+                CrossButton(title: "Fermer", filled: true) { dismiss() }
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("closeQuickSheet")
             }
 
-            StoreSiteButtons(store: store, request: $browser)
+            StoreSiteButton(store: store, request: $browser)
 
             HStack(spacing: 10) {
                 if let url = store.directionsURL {
                     Link(destination: url) {
-                        Label("Itinéraire", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                        ActionTileLabel(title: "Itinéraire", systemImage: "arrow.triangle.turn.up.right.diamond")
                     }
-                    .buttonStyle(.glass)
                 }
+                Button {
+                    model.toggleFavorite(store)
+                } label: {
+                    ActionTileLabel(title: "Favori", systemImage: favorite ? "star.fill" : "star")
+                }
+                .accessibilityLabel(favorite ? "Retirer de mes magasins" : "Ajouter à mes magasins")
                 Button(action: onOpenDetail) {
-                    Label("Fiche et prix", systemImage: "list.bullet.rectangle")
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                    ActionTileLabel(title: "Fiche et prix", systemImage: "list.bullet")
                 }
-                .buttonStyle(.glass)
                 .accessibilityIdentifier("storeQuickDetail")
             }
-            .font(.subheadline.weight(.semibold))
+            .buttonStyle(PressStyle())
         }
         .padding(20)
         .frame(maxHeight: .infinity, alignment: .top)

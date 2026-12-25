@@ -1,111 +1,70 @@
 import SwiftUI
 
-/// Présentation au premier lancement.
+/// Accueil, au premier lancement.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
-    @State private var page = 0
 
-    private struct Page {
-        /// nil : le logo de l'app (première page).
-        let icon: String?
-        let color: Color
-        let title: String
-        let text: String
-    }
-
-    private let pages: [Page] = [
-        Page(icon: nil, color: Color.brand,
-             title: "Payez moins cher vos courses",
-             text: "Parcourez des centaines de milliers de produits par rayon, faites votre liste (« Œufs » vous propose les vrais produits et leur prix), et l'app vous dit où acheter au meilleur prix."),
-        Page(icon: "eurosign.circle.fill", color: Color.purple,
-             title: "Tenez votre budget",
-             text: "Fixez votre budget courses du mois (100 € par exemple). Lemwincher vous dit ce qu'il reste, combien vous pouvez dépenser par jour, et vous prévient avant de dépasser."),
-        Page(icon: "chart.bar.fill", color: Color.blue,
-             title: "Des prix réels, partout en France",
-             text: "Uniquement de vrais prix, relevés en magasin par des milliers de consommateurs (Open Prices), avec le magasin et la date. Quand personne n'a relevé un produit près de chez vous, l'app montre le prix relevé dans le magasin de la même enseigne le plus proche."),
-        Page(icon: "fork.knife", color: Color.orange,
-             title: "Des recettes, pas à pas",
-             text: "Des idées de plats sans porc selon votre liste, un plat composé sur mesure, le menu de la semaine, puis la cuisine guidée étape par étape : minuteurs (même dans la Dynamic Island), lecture à voix haute, écran toujours allumé."),
-        Page(icon: "location.fill", color: Color.brand,
-             title: "Autour de vous",
-             text: "Autorisez la localisation pour trouver les magasins et les stations-service proches. Vous pourrez aussi indiquer votre domicile dans les Réglages (⚙︎ en haut à gauche). Vos données restent sur votre iPhone."),
+    private let features: [(icon: String, title: String, text: String)] = [
+        ("tag", "Le moins cher près de vous", "De vrais prix relevés en magasin, avec la date et la distance."),
+        ("cart", "Votre liste, déjà chiffrée", "Le total dans chaque magasin, et où acheter chaque produit."),
+        ("eurosign.circle", "Un budget qui tient", "Ce qu'il reste ce mois-ci, et combien par jour."),
+        ("fork.knife", "Des recettes pas à pas", "Selon votre liste, sans porc, avec les minuteurs."),
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
-            TabView(selection: $page) {
-                ForEach(pages.indices, id: \.self) { index in
-                    pageView(pages[index], active: index == page)
-                        .tag(index)
+        ScrollView {
+            VStack(spacing: 40) {
+                VStack(spacing: 20) {
+                    BrandLogo(size: 88)
+                    Text("Bienvenue dans\nLemwincher")
+                        .font(.largeTitle.bold())
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
                 }
-            }
-            .tabViewStyle(.page(indexDisplayMode: .always))
-            .indexViewStyle(.page(backgroundDisplayMode: .always))
-
-            VStack(spacing: 10) {
-                Button {
-                    if page < pages.count - 1 {
-                        withAnimation { page += 1 }
-                    } else {
-                        finish()
+                VStack(alignment: .leading, spacing: 26) {
+                    ForEach(features, id: \.title) { feature in
+                        HStack(spacing: 18) {
+                            Image(systemName: feature.icon)
+                                .font(.title)
+                                .foregroundStyle(Color.brand)
+                                .frame(width: 44)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(feature.title)
+                                    .font(.headline)
+                                Text(feature.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
                     }
-                } label: {
-                    Text(page < pages.count - 1 ? "Suivant" : "C'est parti !")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
                 }
-                .primaryGlassButton()
-                .accessibilityIdentifier("onboardingNext")
-
-                Button("Passer la présentation") { finish() }
-                    .font(.subheadline)
-                    .opacity(page < pages.count - 1 ? 1 : 0)
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 32)
+            .padding(.top, 56)
             .padding(.bottom, 24)
         }
-        // Dégradé maillé de la couleur de la page (avec une touche de citron).
-        .background {
-            OnboardingBackdrop(color: pages[page].color)
-                .ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.5), value: page)
-        }
-        .sensoryFeedback(.selection, trigger: page)
-        .interactiveDismissDisabled()
-    }
-
-    private func pageView(_ page: Page, active: Bool) -> some View {
-        VStack(spacing: 22) {
-            Spacer()
-            if let icon = page.icon {
-                Image(systemName: icon)
-                    .font(.system(size: 64, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .symbolEffect(.bounce, value: active)
-                    .frame(width: 130, height: 130)
-                    .background(page.color.gradient, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-                    .shadow(color: page.color.opacity(0.35), radius: 16, y: 8)
-            } else {
-                VStack(spacing: 14) {
-                    BrandLogo(size: 136)
-                        .scaleEffect(active ? 1 : 0.85)
-                        .animation(.spring(response: 0.5, dampingFraction: 0.6), value: active)
-                    Text("Lemwincher")
-                        .font(.title3.weight(.heavy))
-                        .foregroundStyle(Color.brand)
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 16) {
+                Text("Votre position sert seulement à trouver les magasins proches. Vos données restent sur cet iPhone.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(action: finish) {
+                    WideLabel(title: "Continuer")
                 }
+                .primaryButton()
+                .accessibilityIdentifier("onboardingNext")
             }
-            Text(page.title)
-                .font(.title.bold())
-                .multilineTextAlignment(.center)
-            Text(page.text)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Spacer()
-            Spacer()
+            .padding(.horizontal, 28)
+            .padding(.vertical, 16)
         }
-        .padding(.horizontal, 32)
+        .background(Color(.systemBackground))
+        .interactiveDismissDisabled()
     }
 
     private func finish() {
@@ -113,27 +72,5 @@ struct OnboardingView: View {
         if !model.isUITest {
             model.locationManager.request()
         }
-    }
-}
-
-/// Fond de la présentation : dégradé maillé de la couleur de la page, qui s'efface vers le bas.
-private struct OnboardingBackdrop: View {
-    let color: Color
-
-    var body: some View {
-        let base = Color(.systemBackground)
-        MeshGradient(
-            width: 3, height: 3,
-            points: [
-                [0, 0], [0.5, 0], [1, 0],
-                [0, 0.42], [0.55, 0.36], [1, 0.46],
-                [0, 1], [0.5, 1], [1, 1],
-            ],
-            colors: [
-                color.opacity(0.62), color.opacity(0.4), Color.lemon.opacity(0.38),
-                color.opacity(0.16), base, color.opacity(0.12),
-                base, base, base,
-            ]
-        )
     }
 }

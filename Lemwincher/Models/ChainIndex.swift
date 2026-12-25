@@ -9,11 +9,9 @@ struct ChainIndexEntry: Codable, Identifiable, Hashable {
 
     var id: String { key }
 
-    /// "-6 %" / "+12 %" par rapport à la moyenne.
+    /// "−6 %" / "+12 %" par rapport à la moyenne.
     var differenceText: String {
-        let delta = Int((index - 100).rounded())
-        if delta == 0 { return "dans la moyenne" }
-        return delta < 0 ? "\(delta) %" : "+\(delta) %"
+        (index - 100).rounded() == 0 ? "dans la moyenne" : Fmt.percent(index - 100)
     }
 }
 
@@ -39,28 +37,25 @@ enum ChainIndexBuilder {
         let products = try await OpenPricesAPI.widespreadProducts(limit: 40)
         let codes = products.map(\.code)
         var perProduct: [[PriceObservation]] = []
+        var failures = 0
 
         // Par lots de 6 requêtes simultanées pour ménager le serveur.
         var start = 0
         while start < codes.count {
             let batch = Array(codes[start..<min(start + 6, codes.count)])
             start += 6
-            let results = await withTaskGroup(of: [PriceObservation].self, returning: [[PriceObservation]].self) { group in
+            await withTaskGroup(of: [OPPrice]?.self) { group in
                 for code in batch {
-                    group.addTask {
-                        let prices = (try? await OpenPricesAPI.nationalPrices(productCode: code, months: 12, size: 80)) ?? []
-                        return PriceEngine.observations(from: prices)
-                    }
+                    group.addTask { try? await OpenPricesAPI.nationalPrices(productCode: code, months: 12, size: 80) }
                 }
-                var collected: [[PriceObservation]] = []
-                for await observations in group {
-                    collected.append(observations)
+                for await prices in group {
+                    if let prices { perProduct.append(PriceEngine.observations(from: prices)) } else { failures += 1 }
                 }
-                return collected
             }
-            perProduct.append(contentsOf: results)
             try Task.checkCancellation()
         }
+        // Trop de réponses manquantes fausseraient le classement, gardé trois jours : le précédent reste affiché.
+        guard failures * 4 <= codes.count else { throw APIError.status(503, nil) }
         return compute(perProduct, country: country, currency: currency)
     }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Onglet "Ma liste" : liste de courses et magasin le moins cher pour tout le panier.
+/// Onglet « Ma liste » : ce qu'il reste à acheter et à quel prix, puis le magasin le moins cher pour tout le panier.
 struct ShoppingListView: View {
     @Environment(AppModel.self) private var model
 
@@ -8,25 +8,29 @@ struct ShoppingListView: View {
     @State private var local: [String: [PriceObservation]] = [:]
     /// Relevés du pays (12 mois), par code produit : servent aux estimations par enseigne.
     @State private var national: [String: [PriceObservation]] = [:]
+    /// Articles dont les prix sont déjà là pour cette zone : ils ne sont pas redemandés.
+    @State private var priced: Set<String> = []
+    @State private var pricedZone = ""
     @State private var loading = false
-    @State private var showCustomAlert = false
-    @State private var customName = ""
-    @State private var quickAdd = ""
-    @State private var showShoppingDone = false
+    /// Open Prices n'a répondu pour aucun article : ce n'est pas « aucun prix connu ».
+    @State private var noAnswer = false
+
     @State private var path = NavigationPath()
+    @State private var showShoppingDone = false
+    @State private var askClear = false
+    @State private var showAllStores = false
     /// Articles dépliés (produits précis affichés en dessous).
     @State private var expanded: Set<UUID> = []
     /// Article cherché sur le site d'une enseigne (navigateur intégré).
     @State private var captureRequest: CaptureRequest?
+    /// Article coché dont le prix est inconnu : on demande combien il a coûté.
+    @State private var pricePrompt: PricePrompt?
+    @State private var promptAmount = ""
 
     struct CaptureRequest: Identifiable {
         let query: String
         var id: String { query }
     }
-
-    /// Article coché dont le prix est inconnu : on demande combien il a coûté.
-    @State private var pricePrompt: PricePrompt?
-    @State private var promptAmount = ""
 
     struct PricePrompt: Identifiable {
         let itemID: UUID
@@ -35,19 +39,251 @@ struct ShoppingListView: View {
         var id: UUID { itemID }
     }
 
+    // MARK: Vue
+
+    var body: some View {
+        let toBuy = model.state.shoppingList.filter { !$0.checked }
+        let bought = model.state.shoppingList.filter(\.checked)
+        // Calculé une fois par affichage : il sert aux prix des articles, au budget et au classement des magasins.
+        let basket = self.basket(for: toBuy)
+
+        NavigationStack(path: $path) {
+            List {
+                Section {
+                    QuickAddRows()
+                }
+                .listSectionSpacing(14)
+                budgetSection(best: basket.stores.first)
+                recallSection
+                if model.state.shoppingList.isEmpty {
+                    ContentUnavailableView {
+                        Label("Votre liste est vide", systemImage: "cart")
+                    } description: {
+                        Text("Ajoutez vos produits ci-dessus : l'app vous dit où les acheter le moins cher.")
+                    }
+                    .listRowBackground(Color.clear)
+                }
+                toBuySection(toBuy, basket: basket)
+                boughtSection(bought, basket: basket)
+                if !toBuy.isEmpty {
+                    storesSection(basket, count: toBuy.count)
+                    splitSection(basket)
+                    unknownSection(basket)
+                }
+            }
+            .navigationTitle("Ma liste")
+            .scrollDismissesKeyboard(.immediately)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { SettingsButton() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !model.state.shoppingList.isEmpty { listMenu(bought: bought) }
+                }
+            }
+            .confirmationDialog("Vider toute la liste ?", isPresented: $askClear, titleVisibility: .visible) {
+                Button("Vider la liste", role: .destructive) {
+                    withAnimation(.snappy) { model.state.shoppingList.removeAll() }
+                }
+            } message: {
+                Text("Les dépenses déjà notées restent dans votre budget.")
+            }
+            .sheet(isPresented: $showShoppingDone) { shoppingDoneEditor(basket, count: toBuy.count) }
+            .sheet(item: $captureRequest) { request in
+                // Le site de l'enseigne la plus proche s'ouvre directement sur le produit.
+                DriveCaptureView(query: request.query,
+                                 preferredChain: DriveSite.nearest(in: model.storesByDistance())?.chainPrefix)
+            }
+            .alert("Combien l'avez-vous payé ?",
+                   isPresented: Binding(get: { pricePrompt != nil }, set: { if !$0 { pricePrompt = nil } }),
+                   presenting: pricePrompt) { prompt in
+                TextField("Ex. : 2,29", text: $promptAmount)
+                    .keyboardType(.decimalPad)
+                Button("Ajouter au budget") { settle(prompt, amount: promptValue) }
+                Button("Cocher sans dépense") { settle(prompt, amount: nil) }
+                Button("Annuler", role: .cancel) {}
+            } message: { prompt in
+                Text("Le prix de « \(prompt.name) »\(prompt.quote.storeName.map { " chez \($0)" } ?? "") n'est pas connu.")
+            }
+            .sensoryFeedback(.selection, trigger: bought.count)
+            .task(id: listKey) {
+                async let recalls: Void = model.checkRecalls(for: model.state.shoppingList.map(\.pricedProduct.code))
+                async let details: Void = model.enrichProducts()
+                await loadPrices()
+                _ = await (recalls, details)
+            }
+            .refreshable { await Task { await loadPrices(force: true) }.value }
+            .appDestinations()
+        }
+    }
+
+    private func listMenu(bought: [ShoppingItem]) -> some View {
+        Menu("Plus", systemImage: "ellipsis") {
+            ShareLink("Partager la liste", item: model.shoppingListText)
+            Button("J'ai fait mes courses…", systemImage: "eurosign.circle") { showShoppingDone = true }
+            Section {
+                if !bought.isEmpty {
+                    Button("Retirer les articles achetés", systemImage: "checkmark.circle") { removeBought() }
+                }
+                Button("Vider la liste…", systemImage: "trash", role: .destructive) { askClear = true }
+            }
+        }
+    }
+
+    // MARK: Budget et rappels
+
+    /// Ce qui reste à dépenser ce mois-ci, et ce que coûterait la liste au meilleur magasin.
+    private func budgetSection(best: StoreBasket?) -> some View {
+        let summary = model.budgetSummary
+        let currency = model.settings.currency
+        return Section {
+            Button {
+                model.selectedTab = .budget
+            } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(Fmt.price(abs(summary.remaining), currency))
+                            .font(.title2.bold())
+                            .contentTransition(.numericText(value: summary.remaining))
+                            .foregroundStyle(summary.remaining < 0 ? Color.red : Color.primary)
+                        Text(summary.remaining < 0 ? "de trop ce mois-ci" : "à dépenser ce mois-ci")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    Track(value: summary.fraction, tone: summary.status == .over ? .alert : .good)
+                    Text(best.map { basketText($0, remaining: summary.remaining, currency: currency) }
+                         ?? "\(Fmt.price(summary.dailyAllowance, currency)) par jour jusqu'à la fin du mois")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .card()
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityIdentifier("listBudget")
+            .clearListRow(top: 0, bottom: 0)
+        }
+    }
+
+    private func basketText(_ best: StoreBasket, remaining: Double, currency: String) -> String {
+        let basket = "Votre panier : \(Fmt.price(best.total, currency)) chez \(best.storeName)"
+        guard best.total > remaining, remaining >= 0 else { return basket }
+        return basket + ", soit \(Fmt.price(best.total - remaining, currency)) de trop"
+    }
+
+    @ViewBuilder
+    private var recallSection: some View {
+        let recalled = model.state.shoppingList.filter { model.recall(for: $0.pricedProduct.code) != nil }
+        if !recalled.isEmpty {
+            Section {
+                ForEach(recalled) { item in
+                    if let recall = model.recall(for: item.pricedProduct.code) {
+                        RecallBanner(recall: recall, productName: item.product.name)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Articles
+
+    @ViewBuilder
+    private func toBuySection(_ items: [ShoppingItem], basket: BasketResult) -> some View {
+        if !items.isEmpty {
+            let bestLines = basket.bestLines
+            let beginner = !model.state.shoppingList.contains { $0.checked || $0.choice != nil }
+            Section {
+                ForEach(items) { item in
+                    row(item, line: bestLines[item.id], basket: basket)
+                    if expanded.contains(item.id) {
+                        ProductChoicesView(item: item,
+                                           onOpen: { path.append($0) },
+                                           onCapture: { captureRequest = CaptureRequest(query: $0) })
+                            .listRowBackground(Color(.tertiarySystemGroupedBackground))
+                    }
+                }
+            } header: {
+                Text("À acheter")
+            } footer: {
+                if beginner {
+                    Text("Touchez un article pour choisir le produit et comparer les prix. Cochez-le une fois acheté : son prix s'ajoute à vos dépenses.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func boughtSection(_ items: [ShoppingItem], basket: BasketResult) -> some View {
+        if !items.isEmpty {
+            let spent = items.compactMap { model.listExpense(for: $0)?.amount }.reduce(0, +)
+            Section {
+                ForEach(items) { item in
+                    row(item, line: nil, basket: basket)
+                }
+            } header: {
+                HStack {
+                    Text("Achetés")
+                    Spacer()
+                    Button("Retirer") { removeBought() }
+                        .font(.subheadline)
+                }
+            } footer: {
+                if spent > 0 {
+                    Text("\(Fmt.price(spent, model.settings.currency)) ajoutés à vos dépenses du mois.")
+                }
+            }
+        }
+    }
+
+    private func row(_ item: ShoppingItem, line: BasketLine?, basket: BasketResult) -> some View {
+        ShoppingRow(item: item, line: line,
+                    expense: model.listExpense(for: item),
+                    currency: model.settings.currency,
+                    expanded: expanded.contains(item.id),
+                    onToggle: { toggle(item, basket: basket) },
+                    onQuantity: { model.setQuantity($0, of: item.id) },
+                    onExpand: { expand(item) })
+            // Glisser la ligne vers la droite : acheté (dépense) ou pas acheté.
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                Button(item.checked ? "Pas acheté" : "Acheté",
+                       systemImage: item.checked ? "arrow.uturn.backward" : "checkmark") { toggle(item, basket: basket) }
+                    .tint(item.checked ? Color.gray : Color.brandFill)
+            }
+            .swipeActions(edge: .trailing) {
+                Button("Supprimer", systemImage: "trash", role: .destructive) {
+                    withAnimation(.snappy) { model.state.shoppingList.removeAll { $0.id == item.id } }
+                }
+            }
+        // Pas d'identifiant ici : il écraserait ceux des boutons à l'intérieur (cases, quantité).
+    }
+
     /// Cocher = acheté : le prix devient une dépense du mois. Décocher la retire.
-    private func toggle(_ item: ShoppingItem) {
+    private func toggle(_ item: ShoppingItem, basket: BasketResult) {
         if item.checked {
-            model.uncheckListItem(item.id)
+            withAnimation(.snappy) { model.uncheckListItem(item.id) }
             return
         }
         let quote = basket.purchaseQuote(for: item.id, here: model.storeAtCurrentPosition())
+        let prompt = PricePrompt(itemID: item.id, name: item.pricedProduct.name, quote: quote)
         if let unit = quote.unitPrice {
-            model.checkListItem(item.id, amount: unit * Double(item.quantity),
-                                storeName: quote.storeName, store: quote.store)
+            settle(prompt, amount: unit * Double(item.quantity))
         } else {
-            promptAmount = quote.hint.map { String(format: "%.2f", $0 * Double(item.quantity)).replacingOccurrences(of: ".", with: ",") } ?? ""
-            pricePrompt = PricePrompt(itemID: item.id, name: item.pricedProduct.name, quote: quote)
+            promptAmount = quote.hint.map { Fmt.amount($0 * Double(item.quantity)) } ?? ""
+            pricePrompt = prompt
+        }
+    }
+
+    /// Coche l'article, avec sa dépense si on connaît le montant.
+    private func settle(_ prompt: PricePrompt, amount: Double?) {
+        withAnimation(.snappy) {
+            expanded.remove(prompt.itemID)
+            model.checkListItem(prompt.itemID, amount: amount,
+                                storeName: amount == nil ? nil : prompt.quote.storeName,
+                                store: amount == nil ? nil : prompt.quote.store)
         }
     }
 
@@ -58,38 +294,155 @@ struct ShoppingListView: View {
     }
 
     /// Déplier un article lance la recherche de ses produits précis.
-    private func expansion(for item: ShoppingItem) -> Binding<Bool> {
-        Binding(
-            get: { expanded.contains(item.id) },
-            set: { open in
-                if open {
-                    expanded.insert(item.id)
-                    let query = item.product.name
-                    Task { await model.loadSuggestions(for: query) }
-                } else {
-                    expanded.remove(item.id)
-                }
-            }
-        )
+    private func expand(_ item: ShoppingItem) {
+        guard !item.checked else { return }
+        withAnimation(.snappy) {
+            if expanded.remove(item.id) == nil { expanded.insert(item.id) }
+        }
+        if expanded.contains(item.id) {
+            Task { await model.loadSuggestions(for: item.product.name) }
+        }
     }
 
-    /// Change quand la liste de produits ou la zone change : relance la comparaison.
-    private var listKey: String {
-        model.state.shoppingList.map(\.pricedProduct.code).sorted().joined(separator: ",") + "#" + model.locationKey
+    private func removeBought() {
+        withAnimation(.snappy) { model.state.shoppingList.removeAll(where: \.checked) }
+    }
+
+    /// « J'ai fait mes courses » : dépense pré-remplie avec le meilleur magasin et le total
+    /// des articles pas encore cochés (les cochés sont déjà dans le budget).
+    private func shoppingDoneEditor(_ basket: BasketResult, count: Int) -> some View {
+        let best = basket.stores.first
+        let prefill = Expense(amount: ((best?.total ?? 0) * 100).rounded() / 100,
+                              date: Date(),
+                              storeName: best?.store?.name ?? best?.storeName,
+                              storeID: best?.store?.id,
+                              chainKey: best?.store?.chainKey,
+                              category: .groceries,
+                              note: "Liste de courses",
+                              itemCount: count,
+                              fromList: true)
+        return ExpenseEditor(expense: nil, prefill: prefill, clearOptionLabel: "Vider la liste de courses") {
+            model.state.shoppingList.removeAll()
+        }
+    }
+
+    // MARK: Où faire mes courses
+
+    private func storesSection(_ basket: BasketResult, count: Int) -> some View {
+        @Bindable var bindable = model
+        let favorites = Set(model.state.settings.favoriteStores.map(\.id))
+        let shown = basket.stores.prefix(showAllStores ? 12 : 4)
+        return Section {
+            if !favorites.isEmpty {
+                Toggle("Seulement mes magasins", isOn: $bindable.state.settings.favoritesOnly)
+            }
+            if basket.stores.isEmpty {
+                if loading {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Comparaison des prix…").foregroundStyle(.secondary)
+                    }
+                } else if noAnswer {
+                    TroubleLabel(text: "Prix indisponibles : Open Prices ne répond pas.")
+                    Button("Réessayer") { Task { await loadPrices() } }
+                } else {
+                    Text("Aucun prix connu pour ces articles près de vous.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
+                let row = StoreBasketRow(basket: entry, itemCount: count, currency: model.settings.currency,
+                                         best: index == 0,
+                                         distance: entry.store?.distance(from: model.referenceLocation),
+                                         favorite: favorites.contains(entry.storeKey))
+                if let store = entry.store {
+                    NavigationLink(value: store) { row }
+                } else {
+                    row
+                }
+            }
+            if basket.stores.count > 4 && !showAllStores {
+                Button("Voir plus de magasins") {
+                    withAnimation(.snappy) { showAllStores = true }
+                }
+            }
+        } header: {
+            Text("Où faire mes courses")
+        } footer: {
+            if !basket.stores.isEmpty {
+                Text("De vrais prix relevés dans ces magasins ou, à défaut, dans un autre de la même enseigne.")
+            }
+        }
+    }
+
+    /// Chaque article là où il est le moins cher, magasin par magasin.
+    @ViewBuilder
+    private func splitSection(_ basket: BasketResult) -> some View {
+        let currency = model.settings.currency
+        if basket.bestSplitStoreCount > 1 {
+            Section {
+                ForEach(basket.splitStops) { stop in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(stop.storeName).font(.headline).lineLimit(1)
+                            Text(stop.lines.map { line in
+                                (line.item.quantity > 1 ? "\(line.item.quantity) × " : "") + line.item.pricedProduct.name
+                            }.joined(separator: ", "))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                        }
+                        Spacer(minLength: 8)
+                        Text(Fmt.price(stop.total, currency))
+                            .font(.headline.monospacedDigit())
+                            .fixedSize()
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                LabeledContent {
+                    Text(Fmt.price(basket.bestSplitTotal, currency))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(Color.brand)
+                } label: {
+                    Text("Total").font(.headline)
+                }
+            } header: {
+                Text("En combinant \(basket.bestSplitStoreCount) magasins")
+            } footer: {
+                if let saving = basket.splitSaving {
+                    Text("\(Fmt.price(saving, currency)) de moins que dans un seul magasin.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func unknownSection(_ basket: BasketResult) -> some View {
+        if !basket.unknown.isEmpty && !loading && !noAnswer {
+            Section {
+                Text(basket.unknown.map(\.product.name).joined(separator: ", "))
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Sans prix connu")
+            } footer: {
+                Text("Choisissez le produit précis, ou notez son prix en magasin.")
+            }
+        }
     }
 
     // MARK: Calcul du panier
 
     /// Comparatif des articles qui restent à acheter (les articles cochés sont déjà payés, et comptés au budget).
-    private var basket: BasketResult {
-        let items = model.state.shoppingList.filter { !$0.checked }
+    private func basket(for items: [ShoppingItem]) -> BasketResult {
+        guard !items.isEmpty else { return BasketResult() }
         let reference = model.referenceLocation
         let radius = model.radiusMeters
         let currency = model.settings.currency
         let country = model.country
         let codes = Set(items.map(\.pricedProduct.code))
 
-        var localByCode = local.mapValues { list in list.filter { $0.currency == currency } }
+        var localByCode = local.filter { codes.contains($0.key) }
+            .mapValues { list in list.filter { $0.currency == currency } }
         let mine = PriceEngine.observations(from: model.state.myPrices.filter { codes.contains($0.product.code) })
         for obs in mine where obs.currency == currency {
             if let distance = obs.distance(from: reference), distance > radius { continue }
@@ -97,7 +450,7 @@ struct ShoppingListView: View {
         }
 
         var estimatesByCode: [String: [ChainEstimate]] = [:]
-        for (code, list) in national {
+        for (code, list) in national where codes.contains(code) {
             estimatesByCode[code] = ChainStats.estimates(from: PriceEngine.filter(list, country: country, currency: currency),
                                                          near: reference)
         }
@@ -111,587 +464,359 @@ struct ShoppingListView: View {
     /// Magasins comparés : ceux qui ont de vrais relevés, le plus proche de chaque enseigne et les favoris.
     private func candidateStores(localByCode: [String: [PriceObservation]]) -> [Store] {
         let storesByID = Dictionary(model.stores.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var result: [String: Store] = [:]
-        for list in localByCode.values {
-            for obs in list {
-                guard result[obs.storeKey] == nil else { continue }
-                if let store = storesByID[obs.storeKey] ?? obs.store {
-                    result[store.id] = store
-                }
-            }
-        }
-        for store in model.nearestStoreByChain.values where result[store.id] == nil {
-            result[store.id] = store
-        }
-        for store in model.state.settings.favoriteStores where result[store.id] == nil {
-            result[store.id] = store
-        }
-        var list = Array(result.values)
         let favorites = model.state.settings.favoriteStores
-        if model.state.settings.favoritesOnly && !favorites.isEmpty {
-            let ids = Set(favorites.map(\.id))
-            list = list.filter { ids.contains($0.id) }
+        var result: [String: Store] = [:]
+        for obs in localByCode.values.joined() where result[obs.storeKey] == nil {
+            if let store = storesByID[obs.storeKey] ?? obs.store { result[store.id] = store }
         }
-        return list
+        for store in Array(model.nearestStoreByChain.values) + favorites where result[store.id] == nil {
+            result[store.id] = store
+        }
+        guard model.state.settings.favoritesOnly && !favorites.isEmpty else { return Array(result.values) }
+        let ids = Set(favorites.map(\.id))
+        return result.values.filter { ids.contains($0.id) }
     }
 
-    // MARK: Vue
+    // MARK: Chargement
 
-    var body: some View {
-        @Bindable var bindable = model
-        // Prix affiché à côté de chaque article : le moins cher trouvé autour de soi.
-        let bestLines = model.state.shoppingList.contains { !$0.checked } ? basket.bestLines : [:]
-        NavigationStack(path: $path) {
-            List {
-                quickAddSection
-                budgetSection
-                recallSection
-                if model.state.shoppingList.isEmpty {
-                    ContentUnavailableView {
-                        Label("Votre liste est vide", systemImage: "cart")
-                    } description: {
-                        Text("Tapez un produit ci-dessus, ou ajoutez-le depuis l'onglet Produits (bouton « Ajouter à ma liste »). Lemwincher vous dira où faire vos courses pour payer le moins cher.")
-                    } actions: {
-                        Button("Produit sans code-barres") { showCustomAlert = true }
-                            .buttonStyle(.glass)
-                    }
-                } else {
-                    Section {
-                        ForEach($bindable.state.shoppingList) { $item in
-                            DisclosureGroup(isExpanded: expansion(for: item)) {
-                                ProductChoicesView(item: item,
-                                                   onOpen: { product in path.append(product) },
-                                                   onCapture: { query in captureRequest = CaptureRequest(query: query) })
-                            } label: {
-                                ShoppingRow(item: $item, bestLine: item.checked ? nil : bestLines[item.id],
-                                            onToggle: { toggle(item) })
-                            }
-                            // Glisser la ligne vers la droite : acheté (dépense) / pas acheté.
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                Button {
-                                    toggle(item)
-                                } label: {
-                                    if item.checked {
-                                        Label("Pas acheté", systemImage: "arrow.uturn.backward")
-                                    } else {
-                                        Label("Acheté", systemImage: "checkmark")
-                                    }
-                                }
-                                .tint(item.checked ? Color.gray : Color.brand)
-                            }
-                            // Pas d'identifiant ici : il écraserait ceux des boutons à l'intérieur (cases, produits, site).
-                        }
-                        .onDelete { offsets in
-                            bindable.state.shoppingList.remove(atOffsets: offsets)
-                        }
-                    } header: {
-                        Text("Produits (\(model.state.shoppingList.count))")
-                    } footer: {
-                        Text("Touchez un article pour voir les produits correspondants et leur prix, puis choisissez celui que vous achetez. Une fois acheté, cochez-le (ou glissez-le vers la droite) : son prix s'ajoute à vos dépenses du mois.")
-                    }
-                    if !model.state.settings.favoriteStores.isEmpty {
-                        Section {
-                            Toggle(isOn: $bindable.state.settings.favoritesOnly) {
-                                Label("Seulement mes magasins (\(model.state.settings.favoriteStores.count))",
-                                      systemImage: "star")
-                            }
-                        }
-                    }
-                    basketSections
-                }
-            }
-            .navigationTitle("Ma liste")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !model.state.shoppingList.isEmpty {
-                        ShareLink(item: model.shoppingListText) {
-                            Image(systemName: "square.and.arrow.up")
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Picker(selection: $bindable.state.settings.suggestionSort) {
-                            ForEach(SuggestionSort.allCases) { sort in
-                                Text(sort.label).tag(sort)
-                            }
-                        } label: {
-                            Label("Trier les produits proposés", systemImage: "arrow.up.arrow.down")
-                        }
-                        .pickerStyle(.menu)
-                        Button {
-                            showShoppingDone = true
-                        } label: {
-                            Label("J'ai fait mes courses…", systemImage: "eurosign.circle")
-                        }
-                        Button {
-                            showCustomAlert = true
-                        } label: {
-                            Label("Produit sans code-barres", systemImage: "text.badge.plus")
-                        }
-                        Button(role: .destructive) {
-                            model.state.shoppingList.removeAll(where: \.checked)
-                        } label: {
-                            Label("Retirer les produits cochés", systemImage: "checkmark.circle")
-                        }
-                        Button(role: .destructive) {
-                            model.state.shoppingList.removeAll()
-                        } label: {
-                            Label("Vider la liste", systemImage: "trash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
-            }
-            .alert("Produit sans code-barres", isPresented: $showCustomAlert) {
-                TextField("Ex. : Riz parfumé 5 kg", text: $customName)
-                Button("Ajouter") { addCustomProduct() }
-                Button("Annuler", role: .cancel) { customName = "" }
-            } message: {
-                Text("Fruits, légumes, vrac… Utilisez le même nom quand vous relevez son prix dans « Mes prix ».")
-            }
-            .sheet(isPresented: $showShoppingDone) {
-                shoppingDoneEditor
-            }
-            .alert("Combien l'avez-vous payé ?",
-                   isPresented: Binding(get: { pricePrompt != nil }, set: { if !$0 { pricePrompt = nil } }),
-                   presenting: pricePrompt) { prompt in
-                TextField("Ex. : 2,29", text: $promptAmount)
-                    .keyboardType(.decimalPad)
-                Button("Ajouter au budget") {
-                    model.checkListItem(prompt.itemID, amount: promptValue,
-                                        storeName: prompt.quote.storeName, store: prompt.quote.store)
-                }
-                Button("Cocher sans dépense") {
-                    model.checkListItem(prompt.itemID, amount: nil, storeName: nil, store: nil)
-                }
-                Button("Annuler", role: .cancel) {}
-            } message: { prompt in
-                Text("Prix de « \(prompt.name) »\(prompt.quote.storeName.map { " chez \($0)" } ?? "") inconnu : indiquez le montant payé, il s'ajoute à vos dépenses du mois.")
-            }
-            .sheet(item: $captureRequest) { request in
-                // Le site de l'enseigne la plus proche s'ouvre directement sur le produit.
-                DriveCaptureView(query: request.query,
-                                 preferredChain: DriveSite.nearest(in: model.storesByDistance())?.chainPrefix)
-            }
-            .task(id: listKey) {
-                await model.checkRecalls(for: model.state.shoppingList.map(\.pricedProduct.code))
-                await loadPrices()
-                await model.enrichProducts()
-            }
-            .refreshable { await loadPrices() }
-            .appDestinations()
-        }
+    /// Change quand les articles à acheter ou la zone changent : cherche les prix qui manquent.
+    private var listKey: String {
+        model.state.shoppingList.filter { !$0.checked }.map(\.pricedProduct.code).sorted().joined(separator: ",")
+            + "#" + model.locationKey
     }
 
-    // MARK: Budget
-
-    /// Budget restant du mois, et ce que coûterait la liste au meilleur magasin.
-    @ViewBuilder
-    private var budgetSection: some View {
-        let summary = model.budgetSummary
-        let currency = model.settings.currency
-        let best = model.state.shoppingList.isEmpty ? nil : basket.stores.first
-        let tint: Color = summary.status == .ok ? .brand : (summary.status == .warning ? .orange : .red)
-        Section {
-            Button {
-                model.selectedTab = .budget
-            } label: {
-                // Carte héros : budget restant du mois et ce que coûte la liste au meilleur magasin.
-                HeroCard(tint: tint) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Label("Budget du mois", systemImage: "eurosign.circle.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .opacity(0.92)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.bold))
-                                .opacity(0.7)
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(Fmt.price(abs(summary.remaining), currency))
-                                .font(.system(size: 34, weight: .bold).monospacedDigit())
-                                .contentTransition(.numericText(value: summary.remaining))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                            Text(summary.remaining >= 0 ? "restants" : "de dépassement")
-                                .font(.subheadline.weight(.semibold))
-                                .opacity(0.9)
-                        }
-                        ProgressView(value: min(max(summary.fraction, 0), 1))
-                            .progressViewStyle(.linear)
-                            .tint(.white)
-                        if let best {
-                            Text(basketBudgetText(best: best, remaining: summary.remaining, currency: currency))
-                                .font(.footnote.weight(.medium))
-                                .opacity(0.92)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Text("\(Fmt.price(summary.dailyAllowance, currency)) par jour jusqu'à la fin du mois")
-                                .font(.footnote.weight(.medium))
-                                .opacity(0.92)
-                        }
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("listBudget")
-            .clearListRow(top: 4, bottom: 4)
+    /// Cherche les prix des articles pas encore connus (tous si `force`) ; chacun s'affiche dès qu'il arrive.
+    private func loadPrices(force: Bool = false) async {
+        let zone = model.locationKey
+        if force || zone != pricedZone {
+            priced.removeAll()
+            pricedZone = zone
         }
-    }
-
-    private func basketBudgetText(best: StoreBasket, remaining: Double, currency: String) -> String {
-        let total = Fmt.price(best.total, currency)
-        if best.total <= remaining {
-            return "Ce panier (\(total) chez \(best.storeName)) rentre dans votre budget."
-        }
-        return "Ce panier (\(total) chez \(best.storeName)) dépasse le budget restant de \(Fmt.price(best.total - remaining, currency))."
-    }
-
-    /// « J'ai fait mes courses » : dépense pré-remplie avec le meilleur magasin et le total
-    /// des articles pas encore cochés (les cochés sont déjà dans le budget).
-    private var shoppingDoneEditor: some View {
-        let best = basket.stores.first
-        let remaining = model.state.shoppingList.filter { !$0.checked }.count
-        let prefill = Expense(amount: ((best?.total ?? 0) * 100).rounded() / 100,
-                              date: Date(),
-                              storeName: best?.store?.name ?? best?.storeName,
-                              storeID: best?.store?.id,
-                              chainKey: best?.store?.chainKey,
-                              category: .groceries,
-                              note: "Liste de courses",
-                              itemCount: remaining)
-        return ExpenseEditor(expense: nil, prefill: prefill, clearOptionLabel: "Vider la liste de courses") {
-            model.state.shoppingList.removeAll()
-        }
-    }
-
-    // MARK: Ajout rapide
-
-    private var quickAddSection: some View {
-        Section {
-            HStack(spacing: 10) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(Color.brand)
-                TextField("Ajouter un produit (ex. : lait, 3017620422003…)", text: $quickAdd)
-                    .submitLabel(.done)
-                    .onSubmit(addQuickItem)
-                    .accessibilityIdentifier("quickAddField")
-            }
-            ForEach(quickSuggestions) { product in
-                Button {
-                    quickAdd = ""
-                    model.addToList(product)
-                } label: {
-                    ProductRow(product: product, subtitle: "Déjà consulté : touchez pour l'ajouter")
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    /// Produits déjà consultés ou relevés dont le nom correspond à la saisie.
-    private var quickSuggestions: [Product] {
-        let q = quickAdd.trimmed
-        guard q.count >= 2 else { return [] }
-        var seen = Set<String>()
-        var found: [Product] = []
-        for product in model.state.recentProducts + model.state.myPrices.map(\.product)
-        where !seen.contains(product.code) && !model.isInList(product) && product.name.localizedCaseInsensitiveContains(q) {
-            seen.insert(product.code)
-            found.append(product)
-        }
-        return Array(found.prefix(3))
-    }
-
-    private func addQuickItem() {
-        let text = quickAdd.trimmed
-        quickAdd = ""
-        guard !text.isEmpty else { return }
-        guard text.isBarcodeLike else {
-            model.addToList(.custom(named: text))
-            return
-        }
-        model.addToList(Product(code: text, name: text))
-        // Nom, marque et photo du produit à partir du code-barres.
-        Task {
-            if let found = await ProductLookup.lookup(code: text) {
-                model.updateListProduct(found)
-            }
-        }
-    }
-
-    // MARK: Rappels
-
-    private struct RecalledItem: Identifiable {
-        let item: ShoppingItem
-        let recall: Recall
-        var id: UUID { item.id }
-    }
-
-    @ViewBuilder
-    private var recallSection: some View {
-        let recalled = model.state.shoppingList.compactMap { item -> RecalledItem? in
-            guard let recall = model.recall(for: item.pricedProduct.code) else { return nil }
-            return RecalledItem(item: item, recall: recall)
-        }
-        if !recalled.isEmpty {
-            Section {
-                ForEach(recalled) { entry in
-                    RecallBanner(recall: entry.recall, productName: entry.item.product.name)
-                }
-            } header: {
-                Text("Attention : produit rappelé")
-            }
-        }
-    }
-
-    // MARK: Comparatif du panier
-
-    @ViewBuilder
-    private var basketSections: some View {
-        let result = basket
-        let itemCount = model.state.shoppingList.count
-        let currency = model.settings.currency
-        let reference = model.referenceLocation
-
-        if loading && result.stores.isEmpty {
-            Section {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Comparaison des prix autour de vous…").foregroundStyle(.secondary)
-                }
-            }
-        }
-
-        if !result.stores.isEmpty {
-            Section {
-                ForEach(Array(result.stores.prefix(8).enumerated()), id: \.element.id) { index, storeBasket in
-                    let row = StoreBasketRow(basket: storeBasket,
-                                             itemCount: itemCount,
-                                             currency: currency,
-                                             best: index == 0,
-                                             distance: storeBasket.store?.distance(from: reference),
-                                             favorite: model.state.settings.favoriteStores.contains { $0.id == storeBasket.storeKey })
-                    if let store = storeBasket.store {
-                        NavigationLink(value: store) { row }
-                    } else {
-                        row
-                    }
-                }
-            } header: {
-                Text("Où faire mes courses ?")
-            } footer: {
-                Text("Uniquement des prix réellement relevés : dans le magasin lui-même quand il existe, sinon dans le magasin de la même enseigne le plus proche (indiqué « autre magasin »). Classement : d'abord le nombre de produits trouvés, puis le total.")
-            }
-        }
-
-        if result.bestSplitStoreCount > 1 {
-            Section {
-                ForEach(result.bestSplit) { line in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(line.item.quantity > 1 ? "\(line.item.quantity) × \(line.item.pricedProduct.name)" : line.item.pricedProduct.name)
-                                .lineLimit(1)
-                            Text(line.storeName).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(Fmt.price(line.subtotal, line.currency)).monospacedDigit()
-                    }
-                }
-                HStack {
-                    Text("Total").bold()
-                    Spacer()
-                    Text(Fmt.price(result.bestSplitTotal, currency)).bold().monospacedDigit()
-                }
-            } header: {
-                Text("Le moins cher en combinant \(result.bestSplitStoreCount) magasins")
-            } footer: {
-                Text("Uniquement avec des prix réellement relevés autour de vous.")
-            }
-        }
-
-        if !result.unknown.isEmpty && !loading {
-            Section {
-                ForEach(result.unknown) { item in
-                    Text(item.product.name).foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("Sans prix connu")
-            } footer: {
-                Text("Relevez leur prix lors de vos prochaines courses (Budget › + › Relever un prix) pour les inclure dans la comparaison.")
-            }
-        }
-    }
-
-    // MARK: Actions
-
-    private func addCustomProduct() {
-        let name = customName.trimmed
-        customName = ""
-        guard !name.isEmpty else { return }
-        model.addToList(.custom(named: name))
-    }
-
-    private func loadPrices() async {
-        let codes = Array(Set(model.state.shoppingList.map(\.pricedProduct.code).filter { !$0.hasPrefix("custom:") }))
-        guard !codes.isEmpty else {
-            local = [:]
-            national = [:]
-            return
-        }
-        let lat = model.referenceLocation?.coordinate.latitude
-        let lon = model.referenceLocation?.coordinate.longitude
-        let radiusKm = model.settings.radiusKm
-
-        loading = true
-        let results = await withTaskGroup(of: (String, [PriceObservation], [PriceObservation]).self,
-                                          returning: [(String, [PriceObservation], [PriceObservation])].self) { group in
-            for code in codes {
-                group.addTask {
-                    var localObservations: [PriceObservation] = []
-                    if let lat, let lon {
-                        let prices = (try? await OpenPricesAPI.pricesNear(productCode: code, lat: lat, lon: lon, radiusKm: radiusKm)) ?? []
-                        localObservations = PriceEngine.observations(from: prices)
-                    }
-                    let nationalPrices = (try? await OpenPricesAPI.nationalPrices(productCode: code)) ?? []
-                    return (code, localObservations, PriceEngine.observations(from: nationalPrices))
-                }
-            }
-            var collected: [(String, [PriceObservation], [PriceObservation])] = []
-            for await entry in group {
-                collected.append(entry)
-            }
-            return collected
-        }
-        if Task.isCancelled {
+        let codes = Set(model.state.shoppingList.filter { !$0.checked }.map(\.pricedProduct).filter { !$0.isCustom }.map(\.code))
+        let wanted = codes.subtracting(priced)
+        noAnswer = false
+        guard !wanted.isEmpty else {
             loading = false
             return
         }
-        var newLocal: [String: [PriceObservation]] = [:]
-        var newNational: [String: [PriceObservation]] = [:]
-        for (code, localObservations, nationalObservations) in results {
-            newLocal[code] = localObservations
-            newNational[code] = nationalObservations
+        let latitude = model.referenceLocation?.coordinate.latitude
+        let longitude = model.referenceLocation?.coordinate.longitude
+        let radius = model.settings.radiusKm
+
+        loading = true
+        await withTaskGroup(of: (String, [OPPrice]?, [OPPrice]?).self) { group in
+            for code in wanted {
+                group.addTask {
+                    async let country = try? await OpenPricesAPI.nationalPrices(productCode: code)
+                    var near: [OPPrice]? = []
+                    if let latitude, let longitude {
+                        near = try? await OpenPricesAPI.pricesNear(productCode: code, lat: latitude, lon: longitude, radiusKm: radius)
+                    }
+                    return (code, near, await country)
+                }
+            }
+            for await (code, near, country) in group {
+                if Task.isCancelled { return }
+                if let near { local[code] = PriceEngine.observations(from: near) }
+                if let country { national[code] = PriceEngine.observations(from: country) }
+                // Un serveur qui n'a pas répondu : redemandé au prochain passage.
+                if near != nil && country != nil { priced.insert(code) }
+            }
         }
-        local = newLocal
-        national = newNational
+        if Task.isCancelled { return }
         loading = false
+        noAnswer = priced.isDisjoint(with: wanted)
+    }
+}
+
+// MARK: - Ajout rapide
+
+/// Ajouter un produit : texte libre, code-barres tapé ou scanné ; les produits déjà vus sont proposés pendant la saisie.
+/// À part, pour que la frappe ne redessine pas toute la liste.
+private struct QuickAddRows: View {
+    @Environment(AppModel.self) private var model
+    @State private var text = ""
+    @State private var showScanner = false
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "plus")
+                .font(.headline)
+                .foregroundStyle(Color.brand)
+                .accessibilityHidden(true)
+            TextField("Ajouter un produit", text: $text)
+                .focused($typing)
+                .submitLabel(.done)
+                .onSubmit(submit)
+                .accessibilityIdentifier("quickAddField")
+            Button {
+                showScanner = true
+            } label: {
+                Image(systemName: "barcode.viewfinder")
+                    .font(.title3)
+                    .foregroundStyle(Color.brand)
+                    .frame(width: 34, height: 30)
+                    .easyToTap()
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Scanner un code-barres")
+        }
+        .sheet(isPresented: $showScanner) {
+            BarcodeScannerSheet { code in
+                showScanner = false
+                add(code)
+            }
+        }
+        ForEach(matches) { product in
+            Button {
+                text = ""
+                withAnimation(.snappy) { model.addToList(product) }
+            } label: {
+                ProductRow(product: product)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// Produits déjà consultés ou relevés dont le nom correspond à la saisie (3 au plus).
+    private var matches: [Product] {
+        let query = SuggestionEngine.normalize(text.trimmed)
+        guard query.count >= 2 else { return [] }
+        var found: [Product] = []
+        for product in model.state.recentProducts + model.state.myPrices.map(\.product) {
+            guard SuggestionEngine.normalize(product.name).contains(query), !model.isInList(product),
+                  !found.contains(where: { $0.code == product.code }) else { continue }
+            found.append(product)
+            if found.count == 3 { break }
+        }
+        return found
+    }
+
+    /// Le clavier reste ouvert pour l'article suivant ; « OK » sans rien écrire le ferme.
+    private func submit() {
+        let value = text.trimmed
+        text = ""
+        guard !value.isEmpty else { return }
+        add(value)
+        typing = true
+    }
+
+    private func add(_ value: String) {
+        guard value.isBarcodeLike else {
+            withAnimation(.snappy) { model.addToList(.custom(named: value)) }
+            return
+        }
+        withAnimation(.snappy) { model.addToList(Product(code: value, name: value)) }
+        // Nom, marque et photo du produit à partir du code-barres.
+        Task {
+            if let found = await ProductLookup.lookup(code: value) { model.updateListProduct(found) }
+        }
     }
 }
 
 // MARK: - Lignes
 
+/// Un article : case, photo, nom (à toucher pour choisir le produit précis), prix et quantité.
 struct ShoppingRow: View {
-    @Environment(AppModel.self) private var model
-    @Binding var item: ShoppingItem
-    /// Meilleur prix trouvé pour l'article (magasin compris), affiché à côté.
-    var bestLine: BasketLine? = nil
-    /// Cocher / décocher (acheté : dépense ajoutée au budget).
-    var onToggle: (() -> Void)? = nil
-
-    /// Retrait des lignes de détail : sous le nom (case 26 + 12 + vignette 36 + 12).
-    private let detailIndent: CGFloat = 86
+    let item: ShoppingItem
+    /// Meilleur prix trouvé (magasin compris).
+    var line: BasketLine? = nil
+    /// Dépense d'un article déjà acheté.
+    var expense: Expense? = nil
+    let currency: String
+    var expanded = false
+    let onToggle: () -> Void
+    let onQuantity: (Int) -> Void
+    let onExpand: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 10) {
+            Button(action: onToggle) {
+                Image(systemName: item.checked ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(item.checked ? Color.brand : Color.secondary)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 30, height: 44)
+                    .easyToTap()
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(item.checked ? "Acheté (décocher)" : "Cocher : acheté")
+            .accessibilityIdentifier("checkItem")
+
             HStack(spacing: 12) {
-                Button {
-                    if let onToggle { onToggle() } else { item.checked.toggle() }
-                } label: {
-                    Image(systemName: item.checked ? "checkmark.circle.fill" : "circle")
-                        .font(.title2)
-                        .foregroundStyle(item.checked ? Color.brand : Color.secondary)
-                        .frame(width: 26)
-                }
-                // « borderless » : dans une ligne de liste dépliable, le bouton garde son propre toucher.
-                .buttonStyle(.borderless)
-                .accessibilityLabel(item.checked ? "Acheté (décocher)" : "Cocher : acheté")
-                .accessibilityIdentifier("checkItem")
-
-                ProductThumb(url: item.choice?.imageURL ?? item.product.imageURL, size: 36, name: item.product.name)
-
+                ProductThumb(url: item.choice?.imageURL ?? item.product.imageURL, size: 44, name: item.product.name)
+                    .opacity(item.checked ? 0.5 : 1)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.product.name)
                         .strikethrough(item.checked)
                         .foregroundStyle(item.checked ? Color.secondary : Color.primary)
                         .lineLimit(2)
-                    if item.choice == nil, let brand = item.product.brand {
-                        Text(brand).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
+                    details
                 }
-                .layoutPriority(1)
+                Spacer(minLength: 0)
+            }
+            .contentShape(.rect)
+            .onTapGesture(perform: onExpand)
 
-                Spacer(minLength: 4)
-
-                if let bestLine {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(Fmt.price(bestLine.price * Double(item.quantity), bestLine.currency))
-                            .font(.subheadline.bold().monospacedDigit())
-                            .foregroundStyle(bestLine.isEstimate ? Color.primary : Color.brand)
-                            .contentTransition(.numericText())
-                        if item.quantity > 1 {
-                            Text("\(Fmt.price(bestLine.price, bestLine.currency))/u")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        } else if bestLine.isEstimate {
-                            Text("estimé")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .lineLimit(1)
-                    .fixedSize()
-                    .accessibilityIdentifier("itemPrice")
+            VStack(alignment: .trailing, spacing: 6) {
+                if let expense {
+                    Text(Fmt.price(expense.amount, currency))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .accessibilityIdentifier("itemExpense")
+                } else if let line {
+                    Text(Fmt.price(line.subtotal, line.currency))
+                        .font(.headline.monospacedDigit())
+                        .contentTransition(.numericText())
+                        .fixedSize()
+                        .accessibilityIdentifier("itemPrice")
                 }
-
-                QuantityControl(quantity: $item.quantity)
-                    .onChange(of: item.quantity) { old, new in
-                        model.rescaleListExpense(itemID: item.id, from: old, to: new)
-                    }
-            }
-            // Détails sur toute la largeur, sous le nom : le produit choisi et la dépense.
-            if let choice = item.choice {
-                Label(Fmt.join(choice.name, choice.brand, choice.quantity), systemImage: "arrow.turn.down.right")
-                    .font(.caption)
-                    .foregroundStyle(Color.brand)
-                    .lineLimit(2)
-                    .padding(.leading, detailIndent)
-            }
-            if let bestLine {
-                Label(bestLine.isEstimate ? "Prix estimé chez \(bestLine.storeName)" : "Le moins cher chez \(bestLine.storeName)",
-                      systemImage: "mappin.and.ellipse")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.leading, detailIndent)
-            }
-            if item.checked, let expense = model.listExpense(for: item) {
-                Label(Fmt.join(Fmt.price(expense.amount, model.settings.currency) + " dépensés", expense.storeName),
-                      systemImage: "eurosign.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .padding(.leading, detailIndent)
-                    .accessibilityIdentifier("itemExpense")
+                QuantityControl(quantity: item.quantity, onChange: onQuantity)
             }
         }
+    }
+
+    /// Le produit choisi (ou l'invitation à le choisir), puis où il est le moins cher.
+    @ViewBuilder
+    private var details: some View {
+        if let choice = item.choice {
+            Text(choice.name)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        } else if item.product.isCustom && !item.checked {
+            Text(expanded ? "Fermer" : "Choisir le produit")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Color.brand)
+        }
+        let more = Fmt.join((item.choice ?? item.product).brand, place)
+        if !more.isEmpty {
+            Text(more)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+        }
+    }
+
+    private var place: String? {
+        if item.checked { return expense?.storeName }
+        guard let line else { return nil }
+        return Fmt.join(line.isEstimate ? "vu dans un autre \(line.chainName ?? line.storeName)" : line.storeName,
+                        item.quantity > 1 ? "\(Fmt.price(line.price, line.currency)) l'unité" : nil)
+    }
+}
+
+/// Quantité : − 2 + (plus compact qu'un Stepper).
+struct QuantityControl: View {
+    let quantity: Int
+    let onChange: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                onChange(quantity - 1)
+            } label: {
+                Image(systemName: "minus")
+                    .frame(width: 32, height: 30)
+                    .easyToTap()
+            }
+            .disabled(quantity <= 1)
+            .accessibilityLabel("Moins")
+
+            Text("\(quantity)")
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .frame(minWidth: 18)
+
+            Button {
+                onChange(quantity + 1)
+            } label: {
+                Image(systemName: "plus")
+                    .frame(width: 32, height: 30)
+                    .easyToTap()
+            }
+            .disabled(quantity >= 99)
+            .accessibilityLabel("Plus")
+        }
+        .font(.subheadline.weight(.semibold))
+        .buttonStyle(.borderless)
+        .background(Look.fill, in: .capsule)
+        .fixedSize()
+    }
+}
+
+/// Un magasin et le total du panier : ce qu'on y trouve, ce qui manque.
+struct StoreBasketRow: View {
+    let basket: StoreBasket
+    let itemCount: Int
+    let currency: String
+    let best: Bool
+    let distance: Double?
+    var favorite = false
+
+    /// « 4 articles, dont 2 vus dans un autre Carrefour City », « 3 articles sur 4, vus dans un autre E.Leclerc ».
+    private var found: String {
+        let count = basket.lines.count
+        let articles = "\(count) article\(count > 1 ? "s" : "")" + (count == itemCount ? "" : " sur \(itemCount)")
+        let elsewhere = basket.estimateCount
+        guard elsewhere > 0 else { return articles }
+        let seen = "vu\(elsewhere > 1 ? "s" : "") dans un autre \(basket.store?.chainName ?? "magasin")"
+        return articles + (elsewhere == count ? ", \(seen)" : ", dont \(elsewhere) \(seen)")
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            StoreLogo(url: basket.store?.displayLogoURL, size: 44, chainKey: basket.store?.chainKey)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(basket.storeName).font(.headline).lineLimit(2)
+                    if favorite { FavoriteMark() }
+                }
+                HStack(spacing: 6) {
+                    if best {
+                        Text("Meilleur choix")
+                            .fontWeight(.medium)
+                            .foregroundStyle(Color.brand)
+                    }
+                    if let distance {
+                        Text(Fmt.distance(distance)).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.footnote)
+                Group {
+                    Text(found)
+                    if !basket.missing.isEmpty {
+                        Text("Sans prix : " + basket.missing.map(\.product.name).joined(separator: ", "))
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+            }
+            Spacer(minLength: 8)
+            Text(Fmt.price(basket.total, currency))
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(best ? Color.brand : Color.primary)
+                .fixedSize()
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
 // MARK: - Produits précis sous un article
 
-/// Sous un article ("Œufs") : les produits correspondants avec leur meilleur prix, à choisir.
+/// Sous un article (« Œufs ») : les produits correspondants avec leur meilleur prix, à choisir.
 struct ProductChoicesView: View {
     @Environment(AppModel.self) private var model
     let item: ShoppingItem
-    /// Ouvre le comparatif d'un produit.
+    /// Ouvre la fiche d'un produit.
     let onOpen: (Product) -> Void
     /// Ouvre le site d'une enseigne sur ce produit (pour capturer ses prix).
-    var onCapture: ((String) -> Void)? = nil
+    let onCapture: (String) -> Void
 
     /// Ce qu'on cherche : le nom noté par l'utilisateur.
     private var query: String { item.product.name }
@@ -707,48 +832,28 @@ struct ProductChoicesView: View {
         let basis = byValue ? SuggestionEngine.valueBasis(merged) : nil
         Group {
             if merged.filter({ $0.offer != nil }).count >= 2 {
-                Picker(selection: $bindable.state.settings.suggestionSort) {
+                Picker("Trier par", selection: $bindable.state.settings.suggestionSort) {
                     ForEach(SuggestionSort.allCases) { sort in
                         Text(sort.label).tag(sort)
                     }
-                } label: {
-                    Label(basis.map { "Trier (\($0.phrase))" } ?? "Trier", systemImage: "arrow.up.arrow.down")
-                        .font(.subheadline)
                 }
                 .pickerStyle(.menu)
+                .font(.subheadline)
                 .accessibilityIdentifier("suggestionSort")
             }
-            if let choice = item.choice {
-                Button {
-                    model.choose(nil, for: item.id)
-                } label: {
-                    Label("Ne plus choisir « \(choice.name) »", systemImage: "xmark.circle")
-                        .font(.subheadline)
-                }
-                .buttonStyle(.borderless)
-            }
-            // Toujours au moins une ligne tant que rien n'est chargé (une zone vide ne se chargerait jamais).
-            if !results.loaded && results.items.isEmpty {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Recherche des produits et de leurs prix…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .task(id: query) { await model.loadSuggestions(for: query) }
+            if let choice = item.choice, !items.contains(where: { $0.product.code == choice.code }) {
+                Button("Ne plus choisir « \(choice.name) »", role: .destructive) { model.choose(nil, for: item.id) }
+                    .font(.subheadline)
             }
             if results.pricesUnavailable && !results.loading {
                 HStack(spacing: 10) {
-                    Image(systemName: "wifi.exclamationmark").foregroundStyle(Color.orange)
-                    Text("Prix momentanément indisponibles (Open Prices ne répond pas).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    TroubleLabel(text: "Prix indisponibles : Open Prices ne répond pas.")
                     Spacer(minLength: 4)
                     Button("Réessayer") {
                         Task { await model.loadSuggestions(for: query) }
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
+                    .buttonStyle(.borderless)
+                    .font(.subheadline.weight(.medium))
                 }
             }
             if results.loaded && items.isEmpty && !results.pricesUnavailable {
@@ -757,232 +862,141 @@ struct ProductChoicesView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(items) { suggestion in
-                SuggestionRow(suggestion: suggestion,
-                              chosen: item.choice?.code == suggestion.product.code,
-                              valueBasis: basis,
-                              onChoose: {
-                                  let same = item.choice?.code == suggestion.product.code
-                                  model.choose(same ? nil : suggestion.product, for: item.id)
-                              },
+                let chosen = item.choice?.code == suggestion.product.code
+                SuggestionRow(suggestion: suggestion, chosen: chosen, valueBasis: basis,
+                              onChoose: { model.choose(chosen ? nil : suggestion.product, for: item.id) },
                               onOpen: { onOpen(suggestion.product) })
+            }
+            // Toujours au moins une ligne tant que tout n'est pas là (une zone vide ne se chargerait jamais).
+            // La recherche continue si on replie l'article.
+            if !results.loaded {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(items.isEmpty ? "Recherche des produits et de leurs prix…" : "Recherche d'autres produits…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .onAppear { Task { await model.loadSuggestions(for: query) } }
             }
             if results.hasMore {
                 Button {
                     Task { await model.loadSuggestions(for: query, more: true) }
                 } label: {
                     HStack {
-                        Label("Plus de produits", systemImage: "plus.magnifyingglass")
-                        if results.loading {
-                            Spacer()
-                            ProgressView()
-                        }
+                        Text("Plus de produits")
+                        Spacer()
+                        if results.loading { ProgressView() }
                     }
                     .font(.subheadline)
                 }
-                .buttonStyle(.borderless)
                 .disabled(results.loading)
                 .accessibilityIdentifier("moreSuggestions")
             }
-            if let onCapture, results.loaded {
+            if results.loaded {
                 Button {
                     onCapture(query)
                 } label: {
-                    Label("Prix du jour sur le site d'une enseigne (Aldi, Leclerc…)", systemImage: "safari")
+                    InlineLabel("Prix du jour sur le site d'une enseigne", systemImage: "safari", spacing: 8)
                         .font(.subheadline)
                 }
-                .buttonStyle(.borderless)
                 .accessibilityIdentifier("captureFromSite")
             }
         }
     }
 }
 
-/// Un produit précis : photo, nom, contenance, meilleur prix ; toucher = le choisir, (i) = comparatif.
+/// Un produit précis : toucher = le choisir, (i) = sa fiche.
 struct SuggestionRow: View {
     let suggestion: ProductSuggestion
     let chosen: Bool
-    /// Tri « Rapport quantité/prix » : l'unité comparée (son prix est mis en avant).
+    /// Tri « Rapport quantité/prix » : l'unité comparée.
     var valueBasis: ValueBasis? = nil
     let onChoose: () -> Void
     let onOpen: () -> Void
 
-    private struct UnitLine: Hashable {
-        let text: String
-        let highlighted: Bool
-    }
-
-    /// « 7,99 €/kg », « 0,80 € la pièce » : celui du tri en premier.
-    private var unitLines: [UnitLine] {
-        guard let offer = suggestion.offer else { return [] }
-        let item = ValueItem(id: suggestion.id, product: suggestion.product, price: offer.price, currency: offer.currency)
-        var lines: [UnitLine] = []
-        for basis in ValueBasis.allCases {
-            guard let unit = item.unitPrice(basis) else { continue }
-            if basis == .piece && (item.pack.count ?? 0) < 2 { continue }
-            lines.append(UnitLine(text: ValueCompare.unitPriceText(unit, basis: basis, currency: offer.currency),
-                                  highlighted: basis == valueBasis))
-        }
-        return lines.sorted { $0.highlighted && !$1.highlighted }
-    }
-
-    /// Où et quand ce prix a été relevé : "Lidl Minimes · 1,2 km · 12 nov." / "relevé chez E.Leclerc Rouen · hier".
-    private var placeText: String? {
+    /// « 7,99 €/kg », « 0,80 € la pièce » : dans l'unité du tri, sinon la première connue.
+    private var unitText: String? {
         guard let offer = suggestion.offer else { return nil }
-        let distance: String? = offer.distance.flatMap { $0 < 100_000 ? Fmt.distance($0) : nil }
-        let place = offer.isLocal ? offer.storeName : "relevé chez \(offer.storeName)"
-        return Fmt.join(place, distance, offer.source, Fmt.day(offer.date), Fmt.isOld(offer.date) ? "ancien relevé" : nil)
+        let item = ValueItem(id: suggestion.id, product: suggestion.product, price: offer.price, currency: offer.currency)
+        let bases = [valueBasis].compactMap { $0 } + ValueBasis.allCases
+        for basis in bases {
+            guard let unit = item.unitPrice(basis), basis != .piece || (item.pack.count ?? 0) > 1 else { continue }
+            return ValueCompare.unitPriceText(unit, basis: basis, currency: offer.currency)
+        }
+        return nil
+    }
+
+    /// Où et quand ce prix a été relevé : « Lidl Minimes · 1,2 km · hier », « E.Leclerc Rouen · 640 km · 12 nov. 2026 ».
+    private var placeText: String? {
+        suggestion.offer?.place
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button(action: onChoose) {
                 HStack(spacing: 10) {
                     Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(chosen ? Color.brand : Color.secondary)
-                    ProductThumb(url: suggestion.product.imageURL, size: 36, name: suggestion.product.name)
+                    ProductThumb(url: suggestion.product.imageURL, size: 40, name: suggestion.product.name)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(suggestion.product.name)
                             .font(.subheadline)
+                            .foregroundStyle(Color.primary)
                             .lineLimit(2)
-                        Text(Fmt.join(suggestion.product.brand, suggestion.product.quantity))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        let details = Fmt.join(suggestion.product.brand, suggestion.product.quantity)
+                        if !details.isEmpty {
+                            Text(details)
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(1)
+                        }
                         if let placeText {
                             // Deux lignes : le magasin ET la date du relevé doivent rester visibles.
                             Text(placeText)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
                                 .lineLimit(2)
                         }
                     }
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Le prix garde toujours sa largeur ; c'est le nom qui se raccourcit.
-                    priceView
+                    price
                         .fixedSize()
                         .layoutPriority(2)
                 }
-                .contentShape(Rectangle())
+                .contentShape(.rect)
             }
             .buttonStyle(.borderless)
-            .tint(Color.primary)
+            .accessibilityAddTraits(chosen ? .isSelected : [])
             .accessibilityIdentifier("suggestion")
 
             Button(action: onOpen) {
                 Image(systemName: "info.circle")
                     .font(.title3)
+                    .frame(width: 30, height: 44)
+                    .easyToTap()
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Comparer les prix de ce produit")
+            .accessibilityLabel("Fiche et prix de ce produit")
         }
     }
 
     @ViewBuilder
-    private var priceView: some View {
+    private var price: some View {
         if let offer = suggestion.offer {
             VStack(alignment: .trailing, spacing: 1) {
                 Text(Fmt.price(offer.price, offer.currency))
-                    .font(.subheadline.bold().monospacedDigit())
-                    .foregroundStyle(offer.isLocal ? Color.brand : Color.primary)
-                ForEach(unitLines, id: \.self) { line in
-                    Text(line.text)
-                        .font(line.highlighted ? Font.caption2.bold() : Font.caption2)
-                        .foregroundStyle(line.highlighted ? Color.brand : Color.secondary)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Color.primary)
+                if let unitText {
+                    Text(unitText)
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
                 }
             }
         } else if let grade = suggestion.nutriScore {
-            NutriMiniBadge(grade: grade)
-        } else {
-            Text("prix non relevé")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+            NutriScoreTag(grade: grade)
         }
-    }
-}
-
-/// Petit sélecteur de quantité − 2 + (plus compact qu'un Stepper).
-struct QuantityControl: View {
-    @Binding var quantity: Int
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Button {
-                if quantity > 1 { quantity -= 1 }
-            } label: {
-                Image(systemName: "minus").frame(width: 28, height: 28)
-            }
-            .disabled(quantity <= 1)
-            .accessibilityLabel("Moins")
-
-            Text("\(quantity)")
-                .monospacedDigit()
-                .frame(minWidth: 20)
-
-            Button {
-                if quantity < 99 { quantity += 1 }
-            } label: {
-                Image(systemName: "plus").frame(width: 28, height: 28)
-            }
-            .accessibilityLabel("Plus")
-        }
-        .font(.subheadline.weight(.semibold))
-        .buttonStyle(.borderless)
-        .background(Color(.tertiarySystemFill), in: Capsule())
-    }
-}
-
-struct StoreBasketRow: View {
-    let basket: StoreBasket
-    let itemCount: Int
-    let currency: String
-    let best: Bool
-    let distance: Double?
-    var favorite: Bool = false
-
-    private var summary: String {
-        let estimates = basket.estimateCount
-        let estimateText: String? = estimates > 0
-            ? "\(estimates) prix d'un autre magasin \(basket.store?.chainName ?? "de l'enseigne")"
-            : nil
-        let distanceText: String? = distance.map { Fmt.distance($0) }
-        return Fmt.join("\(basket.lines.count)/\(itemCount) produits", estimateText, distanceText)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(basket.storeName).font(.headline).lineLimit(1)
-                        if favorite {
-                            Image(systemName: "star.fill").font(.caption).foregroundStyle(Color.yellow)
-                        }
-                        if best {
-                            Text("Meilleur choix")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.brand, in: Capsule())
-                                .foregroundStyle(Color.white)
-                        }
-                    }
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Text(Fmt.price(basket.total, currency))
-                    .font(.title3.bold().monospacedDigit())
-                    .foregroundStyle(best ? Color.brand : Color.primary)
-            }
-            if !basket.missing.isEmpty {
-                Text("Prix inconnu ici : " + basket.missing.map(\.product.name).joined(separator: ", "))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        }
-        .padding(.vertical, 2)
     }
 }

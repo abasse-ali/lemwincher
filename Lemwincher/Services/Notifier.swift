@@ -26,6 +26,29 @@ enum Notifier {
         UNUserNotificationCenter.current().add(request) { _ in }
     }
 
+    /// Ce que l'utilisateur a répondu à la demande d'afficher les notifications.
+    static func permission() async -> UNAuthorizationStatus {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    /// Notification à une date (rien si elle est déjà passée).
+    static func schedule(id: String, title: String, body: String, at date: Date) {
+        let delay = date.timeIntervalSinceNow
+        guard delay > 1 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { _ in }
+    }
+
+    static func cancel(_ ids: [String]) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
     /// Affiche aussi les notifications quand l'app est ouverte (alertes de budget, baisses de prix).
     static func showWhileOpen() {
         UNUserNotificationCenter.current().delegate = ForegroundNotifications.shared

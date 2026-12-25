@@ -19,6 +19,7 @@ struct AddToShoppingListIntent: AppIntent {
             return .result(dialog: "Aucun produit indiqué.")
         }
         let model = AppModel.shared
+        model.reloadIfNeeded()
         model.addToList(.custom(named: name))
         model.save()
         let count = model.state.shoppingList.filter { !$0.checked }.count
@@ -61,6 +62,7 @@ struct BudgetStatusIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let model = AppModel.shared
+        model.reloadIfNeeded()
         let summary = model.budgetSummary
         let currency = model.settings.currency
         let message: String

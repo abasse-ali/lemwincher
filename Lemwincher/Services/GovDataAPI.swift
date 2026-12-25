@@ -59,12 +59,21 @@ enum GovDataAPI {
             let term = department.lowercased().replacingOccurrences(of: "\"", with: "")
             filter += " and (search(zone_geographique_de_vente, \"\(term)\") or search(zone_geographique_de_vente, \"france entiere\"))"
         }
-        let page: RecallResponse = try await HTTP.get(base + recallsBySheet + "/records", query: [
-            "where": filter,
-            "order_by": "date_publication desc",
-            "limit": "100",
-        ], snakeCase: false)
-        return page.recalls
+        // 100 par page, et souvent un peu plus en un mois : toutes les pages.
+        var found: [Recall] = []
+        var seen = Set<String>()
+        var offset = 0
+        while true {
+            let page: RecallResponse = try await HTTP.get(base + recallsBySheet + "/records", query: [
+                "where": filter,
+                "order_by": "date_publication desc",
+                "limit": "100",
+                "offset": String(offset),
+            ], snakeCase: false)
+            found.append(contentsOf: page.recalls.filter { seen.insert($0.id).inserted })
+            offset += 100
+            if offset >= (page.total ?? 0) || offset >= 500 { return found }
+        }
     }
 
     private static func day(monthsAgo months: Int) -> String {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Onglet « Recettes » : idées (selon votre liste), composer un plat, menu de la semaine.
+/// Onglet « Recettes » : des idées selon votre liste, un plat à composer, le menu de la semaine.
 struct RecipesView: View {
     enum Mode: String, CaseIterable, Identifiable {
         case ideas = "Idées"
@@ -12,6 +12,8 @@ struct RecipesView: View {
 
     @State private var mode: Mode = .ideas
     @State private var path = NavigationPath()
+    /// Le plat en cours de composition reste là quand on passe d'un affichage à l'autre.
+    @State private var dish = DishDraft()
     /// Transitions « zoom » : la carte d'une recette s'agrandit jusqu'à la recette.
     @Namespace private var zoom
     /// Écrire une nouvelle recette (« + » ou carte « Créez vos recettes »).
@@ -24,11 +26,11 @@ struct RecipesView: View {
             Group {
                 switch mode {
                 case .ideas: RecipeIdeasView(onCreate: newRecipe)
-                case .compose: ComposeDishView()
+                case .compose: ComposeDishView(draft: $dish)
                 case .week: WeekMenuView()
                 }
             }
-            // Barre du choix en verre, sous la barre de titre (le contenu défile dessous, iOS 26).
+            // Sous la barre de titre ; le contenu défile dessous.
             .safeAreaBar(edge: .top) {
                 Picker("Affichage", selection: $mode) {
                     ForEach(Mode.allCases) { mode in
@@ -45,11 +47,8 @@ struct RecipesView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { SettingsButton() }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(action: newRecipe) {
-                        Image(systemName: "plus")
-                    }
-                    .accessibilityLabel("Nouvelle recette")
-                    .accessibilityIdentifier("newMyRecipe")
+                    Button("Nouvelle recette", systemImage: "plus", action: newRecipe)
+                        .accessibilityIdentifier("newMyRecipe")
                     DietMenu()
                 }
             }
@@ -114,105 +113,95 @@ struct RecipeIdeasView: View {
             }
         }
 
-        var symbol: String {
-            switch self {
-            case .all: return "square.grid.2x2"
-            case .mine: return "square.and.pencil"
-            case .course(.main): return "fork.knife"
-            case .course(.starter): return "leaf"
-            case .course(.dessert): return "birthday.cake"
-            case .course(.breakfast): return "sun.max"
-            case .quick: return "bolt"
-            case .cheap: return "eurosign.circle"
-            case .vegetarian: return "carrot"
-            case .favorites: return "star"
-            }
-        }
-
-        static let choices: [IdeaFilter] = [.all, .mine, .course(.main), .course(.starter), .course(.dessert),
-                                             .course(.breakfast), .quick, .cheap, .vegetarian, .favorites]
+        static let choices: [IdeaFilter] = [.all, .favorites, .mine, .course(.main), .quick, .cheap, .vegetarian,
+                                            .course(.starter), .course(.dessert), .course(.breakfast)]
     }
 
     var body: some View {
         let recipes = model.recipes
         let listNames = model.listNames
-        let fromList = Array(RecipeEngine.suggested(recipes, listNames: listNames).prefix(8))
         let shown = filtered(RecipeEngine.search(recipes, query: query))
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 if query.trimmed.isEmpty {
-                    DietBanner()
-                    let mine = recipes.filter(\.isMine)
-                    if mine.isEmpty {
-                        CreateRecipeCard(action: onCreate)
-                    } else {
-                        RecipeCarousel(title: "Mes recettes",
-                                       subtitle: "Vos recettes, et vos versions de celles de l'app.",
-                                       recipes: Array(mine.prefix(12)), listNames: listNames, onAdd: onCreate)
-                    }
-                    if !fromList.isEmpty {
-                        RecipeCarousel(title: "Avec ce qu'il y a dans votre liste",
-                                       subtitle: "Les recettes qui utilisent le plus d'articles de « Ma liste ».",
-                                       recipes: fromList, listNames: listNames)
-                    } else {
-                        RecipeCarousel(title: "Idées du jour",
-                                       subtitle: "Ajoutez des articles à « Ma liste » : l'app vous proposera des recettes avec.",
-                                       recipes: dailyPicks(recipes), listNames: listNames)
-                    }
+                    suggestions(recipes, listNames: listNames)
                 }
                 filterChips
                 Text(shown.count == 1 ? "1 recette" : "\(shown.count) recettes")
-                    .font(.footnote.weight(.semibold))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
                 ForEach(shown) { recipe in
                     NavigationLink(value: ZoomedRecipe(recipe: recipe, source: "carte-\(recipe.id)")) {
                         RecipeCard(recipe: recipe,
                                    have: RecipeEngine.matchCount(recipe, listNames: listNames),
                                    favorite: model.isFavorite(recipe: recipe.id))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressStyle())
                     .zoomSource("carte-\(recipe.id)", in: zoom)
                     .accessibilityIdentifier("recipeCard")
                 }
-                if shown.isEmpty {
-                    ContentUnavailableView {
-                        Label(filter == .favorites ? "Aucun favori" : "Aucune recette", systemImage: "fork.knife")
-                    } description: {
-                        switch filter {
-                        case .favorites: Text("Touchez ☆ en haut d'une recette pour la retrouver ici.")
-                        case .mine: Text("Touchez + en haut de l'écran pour écrire votre première recette, ou « … › Personnaliser » sur une recette de l'app.")
-                        default: Text("Essayez un autre mot, ou composez votre plat dans « Composer ».")
-                        }
-                    }
-                    .padding(.top, 20)
-                }
+                if shown.isEmpty { emptyState }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 28)
         }
-        .background(Color(.systemGroupedBackground))
-        .searchable(text: $query, prompt: "Un plat ou un ingrédient (poulet, courgette…)")
+        .background(Look.ground)
+        .scrollDismissesKeyboard(.immediately)
+        .searchable(text: $query, prompt: "Un plat ou un ingrédient")
     }
 
-    /// Filtres en puces de verre (la puce choisie est teintée de vert).
+    /// Mes recettes, puis celles qui vont avec la liste (sinon des idées du jour).
+    @ViewBuilder
+    private func suggestions(_ recipes: [Recipe], listNames: [String]) -> some View {
+        let mine = recipes.filter(\.isMine)
+        let fromList = Array(RecipeEngine.suggested(recipes, listNames: listNames).prefix(8))
+        DietBanner()
+        if mine.isEmpty {
+            CreateRecipeCard(action: onCreate)
+                .padding(.bottom, 12)
+        } else {
+            RecipeCarousel(title: "Mes recettes", recipes: Array(mine.prefix(12)), listNames: listNames, onAdd: onCreate)
+                .padding(.bottom, 12)
+        }
+        if fromList.isEmpty {
+            RecipeCarousel(title: "Idées du jour", recipes: dailyPicks(recipes), listNames: listNames)
+                .padding(.bottom, 12)
+        } else {
+            RecipeCarousel(title: "Avec votre liste", recipes: fromList, listNames: listNames)
+                .padding(.bottom, 12)
+        }
+        Text("Toutes les recettes")
+            .font(.title3.bold())
+            .accessibilityAddTraits(.isHeader)
+    }
+
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(IdeaFilter.choices) { item in
-                        GlassChip(title: item.label, systemImage: item.symbol, selected: filter == item) {
-                            withAnimation(.snappy) { filter = item }
-                        }
+            HStack(spacing: 8) {
+                ForEach(IdeaFilter.choices) { item in
+                    Chip(title: item.label, selected: filter == item) {
+                        withAnimation(.snappy) { filter = item }
                     }
                 }
-                .padding(.vertical, 4)
             }
         }
         .scrollClipDisabled()
         .sensoryFeedback(.selection, trigger: filter)
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label(filter == .favorites ? "Aucun favori" : "Aucune recette", systemImage: "fork.knife")
+        } description: {
+            switch filter {
+            case .favorites: Text("Touchez l'étoile en haut d'une recette pour la retrouver ici.")
+            case .mine: Text("Écrivez votre première recette avec le bouton +.")
+            default: Text("Essayez un autre mot, ou composez votre plat.")
+            }
+        }
+        .padding(.top, 20)
     }
 
     private func filtered(_ recipes: [Recipe]) -> [Recipe] {
@@ -237,100 +226,63 @@ struct RecipeIdeasView: View {
 
 // MARK: - Composants
 
-/// Couleurs des recettes selon le type de plat.
-extension RecipeCourse {
-    var gradient: LinearGradient {
-        let colors: [Color]
-        switch self {
-        case .main: colors = [Color(red: 0.98, green: 0.55, blue: 0.24), Color(red: 0.89, green: 0.27, blue: 0.24)]
-        case .starter: colors = [Color(red: 0.30, green: 0.78, blue: 0.47), Color(red: 0.09, green: 0.55, blue: 0.48)]
-        case .dessert: colors = [Color(red: 0.96, green: 0.45, blue: 0.62), Color(red: 0.62, green: 0.32, blue: 0.85)]
-        case .breakfast: colors = [Color(red: 1.00, green: 0.80, blue: 0.30), Color(red: 0.98, green: 0.55, blue: 0.24)]
-        }
-        return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-}
-
+/// L'image d'une recette (un emoji) sur un carré gris arrondi.
 struct RecipeEmojiBadge: View {
     let emoji: String
-    let course: RecipeCourse
     var size: CGFloat = 64
 
     var body: some View {
-        Text(emoji)
-            .font(.system(size: size * 0.52))
+        RoundedRectangle(cornerRadius: size * 0.26)
+            .fill(Look.fill)
             .frame(width: size, height: size)
-            .background(course.gradient.opacity(0.9), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .overlay { Text(emoji).font(.system(size: size * 0.56)) }
             .accessibilityHidden(true)
     }
 }
 
-/// Petite pastille d'information (« ⏱ 35 min »).
-struct InfoPill: View {
-    let text: String
-    let symbol: String
-    var tint: Color = .secondary
-
-    var body: some View {
-        Label(text, systemImage: symbol)
-            .font(.caption.weight(.medium))
-            .labelStyle(.titleAndIcon)
-            .foregroundStyle(tint)
-            .lineLimit(1)
-    }
-}
-
-/// Recette dans la liste : badge, nom, phrase d'accroche, durée, et ce que vous avez déjà.
+/// Recette dans la liste : image, nom, phrase d'accroche, durée, et ce que vous avez déjà.
 struct RecipeCard: View {
     let recipe: Recipe
     var have: Int = 0
     var favorite = false
 
+    private var facts: String {
+        Fmt.join(recipe.isMine ? "Ma recette" : nil,
+                 RecipeFormat.duration(recipe.minutes),
+                 recipe.isVegetarian ? "Végétarien" : nil,
+                 recipe.tags.contains(.cheap) ? "Économique" : nil)
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            RecipeEmojiBadge(emoji: recipe.emoji, course: recipe.course)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline) {
+            RecipeEmojiBadge(emoji: recipe.emoji, size: 68)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(recipe.name)
                         .font(.headline)
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(Color.primary)
                         .lineLimit(2)
-                    Spacer(minLength: 4)
-                    if favorite {
-                        Image(systemName: "star.fill")
-                            .font(.caption)
-                            .foregroundStyle(.yellow)
-                    }
+                    Spacer(minLength: 0)
+                    if favorite { FavoriteMark() }
                 }
                 Text(recipe.summary)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                // Pastilles qui passent à la ligne plutôt que d'être coupées.
-                FlowLayout(spacing: 10) {
-                    if recipe.isMine {
-                        InfoPill(text: "Ma recette", symbol: "square.and.pencil", tint: Color.brand)
-                    }
-                    InfoPill(text: RecipeFormat.duration(recipe.minutes), symbol: "clock")
-                    if recipe.isVegetarian {
-                        InfoPill(text: "Végétarien", symbol: "leaf.fill", tint: .green)
-                    } else if recipe.tags.contains(.cheap) {
-                        InfoPill(text: "Économique", symbol: "eurosign.circle", tint: Color.brand)
-                    }
-                    if have > 0 {
-                        InfoPill(text: "\(have)/\(recipe.shoppingIngredients.count) dans la liste",
-                                 symbol: "cart.fill", tint: Color.brand)
-                    }
+                Text(facts)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.top, 2)
+                if have > 0 {
+                    InlineLabel("\(have) sur \(recipe.shoppingIngredients.count) dans votre liste", systemImage: "cart")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.brand)
                 }
-                .padding(.top, 2)
             }
+            .multilineTextAlignment(.leading)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .card(padding: 14)
     }
 }
 
@@ -341,61 +293,49 @@ struct CreateRecipeCard: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                Image(systemName: "square.and.pencil")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 52, height: 52)
-                    .background(Color.brand.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
+                IconTile(systemImage: "square.and.pencil", size: 52)
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Créez vos recettes")
                         .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("Vos plats à vous, avec vos quantités et vos étapes. Ou collez une recette copiée d'un site : l'app la remplit.")
-                        .font(.caption)
+                        .foregroundStyle(Color.primary)
+                    Text("Écrivez-les, ou collez-en une copiée d'un site.")
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
-                Image(systemName: "plus.circle.fill")
-                    .font(.title2)
+                Image(systemName: "plus")
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(Color.brand)
+                    .accessibilityHidden(true)
             }
-            .padding(14)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .card(padding: 14)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
         .accessibilityIdentifier("createMyRecipeCard")
     }
 }
 
-/// Bandeau horizontal de grandes cartes colorées.
+/// Recettes côte à côte, qu'on fait défiler.
 struct RecipeCarousel: View {
     @Environment(\.zoomNamespace) private var zoom
     let title: String
-    let subtitle: String
     let recipes: [Recipe]
     let listNames: [String]
-    /// Bouton « + » à côté du titre (Mes recettes).
+    /// Bouton « Nouvelle » à côté du titre (Mes recettes).
     var onAdd: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.title3.bold())
-                    Text(subtitle).font(.footnote).foregroundStyle(.secondary)
-                }
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 if let onAdd {
-                    Button(action: onAdd) {
-                        Label("Nouvelle", systemImage: "plus")
-                            .labelStyle(.titleAndIcon)
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .buttonStyle(.glass)
-                    .accessibilityIdentifier("addMyRecipe")
+                    Button("Nouvelle", action: onAdd)
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityIdentifier("addMyRecipe")
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -404,7 +344,7 @@ struct RecipeCarousel: View {
                         NavigationLink(value: ZoomedRecipe(recipe: recipe, source: "tuile-\(recipe.id)")) {
                             RecipeTile(recipe: recipe, have: RecipeEngine.matchCount(recipe, listNames: listNames))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressStyle())
                         .zoomSource("tuile-\(recipe.id)", in: zoom)
                     }
                 }
@@ -416,66 +356,50 @@ struct RecipeCarousel: View {
     }
 }
 
+/// Une recette en carte haute : image, nom, durée et ce que vous avez déjà.
 struct RecipeTile: View {
     let recipe: Recipe
     var have: Int = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top) {
-                Text(recipe.emoji).font(.system(size: 44))
-                Spacer()
-                if have > 0 {
-                    Text("\(have)/\(recipe.shoppingIngredients.count)")
-                        .font(.caption.bold())
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .glassEffect(.regular, in: Capsule())
-                }
-            }
-            Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(recipe.emoji)
+                .font(.system(size: 52))
+                .accessibilityHidden(true)
+            Spacer(minLength: 6)
             Text(recipe.name)
                 .font(.headline)
+                .foregroundStyle(Color.primary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
-            Label(RecipeFormat.duration(recipe.minutes), systemImage: "clock")
-                .labelStyle(.titleAndIcon)
-                .font(.caption.weight(.semibold))
-                .opacity(0.9)
+            HStack(spacing: 4) {
+                Text(RecipeFormat.duration(recipe.minutes))
+                    .foregroundStyle(.secondary)
+                if have > 0 {
+                    Text("·").foregroundStyle(.secondary)
+                    InlineLabel("\(have) sur \(recipe.shoppingIngredients.count)", systemImage: "cart", spacing: 3)
+                        .foregroundStyle(Color.brand)
+                }
+            }
+            .font(.footnote)
+            .lineLimit(1)
         }
-        .foregroundStyle(.white)
         .padding(16)
-        .frame(width: 210, height: 180, alignment: .topLeading)
-        .background(recipe.course.gradient, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+        .frame(width: 176, height: 176, alignment: .topLeading)
+        .background(Look.surface, in: .rect(cornerRadius: Look.corner))
     }
 }
 
-/// « Sans porc » / « Végétarien » : rappel de ce qui est filtré.
+/// « Sans porc », « Végétarien » : ce qui est filtré.
 struct DietBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let settings = model.settings
-        if settings.noPork || settings.vegetarian {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.seal.fill").foregroundStyle(Color.brand)
-                Text([settings.noPork ? "Sans porc" : nil, settings.vegetarian ? "Végétarien" : nil]
-                    .compactMap { $0 }.joined(separator: " · "))
-                    .font(.subheadline.weight(.semibold))
-                Text("· recettes et produits filtrés")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color.brand.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        let diet = Fmt.join(model.settings.noPork ? "Sans porc" : nil, model.settings.vegetarian ? "Végétarien" : nil)
+        if !diet.isEmpty {
+            InlineLabel("\(diet) : recettes et produits filtrés", systemImage: "checkmark")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -486,63 +410,51 @@ struct DietMenu: View {
 
     var body: some View {
         @Bindable var bindable = model
-        Menu {
+        Menu("Mon alimentation", systemImage: "slider.horizontal.3") {
             Section("Mon alimentation") {
                 Toggle("Sans porc", isOn: $bindable.state.settings.noPork)
                 Toggle("Végétarien", isOn: $bindable.state.settings.vegetarian)
             }
             Section("Je cuisine d'habitude pour") {
                 Picker("Personnes", selection: $bindable.state.settings.defaultServings) {
-                    ForEach([1, 2, 4, 6], id: \.self) { count in
+                    ForEach(ServingsPicker.choices, id: \.self) { count in
                         Text(count == 1 ? "1 personne" : "\(count) personnes").tag(count)
                     }
                 }
             }
-        } label: {
-            Image(systemName: "slider.horizontal.3")
         }
-        .accessibilityLabel("Mon alimentation")
     }
 }
 
-/// Roue dentée ⚙︎ qui ouvre les réglages.
+/// Roue dentée qui ouvre les réglages.
 struct SettingsButton: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Button {
-            model.showSettings = true
-        } label: {
-            Image(systemName: "gearshape")
-        }
-        .accessibilityLabel("Réglages")
-        .accessibilityIdentifier("settingsButton")
+        Button("Réglages", systemImage: "gearshape") { model.showSettings = true }
+            .accessibilityIdentifier("settingsButton")
     }
 }
 
 /// Choix du nombre de personnes (1 le plus souvent, parfois 2 ou 4).
 struct ServingsPicker: View {
+    static let choices = [1, 2, 4, 6]
     @Binding var people: Int
 
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach([1, 2, 4, 6], id: \.self) { count in
-                Button {
-                    withAnimation(.snappy) { people = count }
-                } label: {
-                    VStack(spacing: 2) {
-                        Text("\(count)").font(.title3.bold())
-                        Text("pers.").font(.caption2)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(people == count ? Color.brand : Color(.tertiarySystemFill),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .foregroundStyle(people == count ? Color.white : Color.primary)
+        HStack(spacing: 16) {
+            Label("Personnes", systemImage: "person.2")
+            Spacer(minLength: 0)
+            Picker("Personnes", selection: $people.animation(.snappy)) {
+                ForEach(Self.choices, id: \.self) { count in
+                    Text("\(count)")
+                        .accessibilityLabel(count == 1 ? "1 personne" : "\(count) personnes")
+                        .tag(count)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(count == 1 ? "1 personne" : "\(count) personnes")
-                .accessibilityAddTraits(people == count ? .isSelected : [])
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 190)
         }
     }
 }

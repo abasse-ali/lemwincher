@@ -8,20 +8,20 @@ struct ContentView: View {
         @Bindable var bindable = model
         // Barre d'onglets en verre (iOS 26), qui se rétracte quand on fait défiler une liste.
         TabView(selection: $bindable.selectedTab) {
-            Tab("Autour de moi", systemImage: "map.fill", value: AppTab.stores) {
+            Tab("Autour de moi", systemImage: "map", value: AppTab.stores) {
                 StoresView()
             }
-            Tab("Produits", systemImage: "basket.fill", value: AppTab.compare) {
+            Tab("Produits", systemImage: "basket", value: AppTab.compare) {
                 SearchView()
             }
             Tab("Recettes", systemImage: "fork.knife", value: AppTab.recipes) {
                 RecipesView()
             }
-            Tab("Ma liste", systemImage: "cart.fill", value: AppTab.list) {
+            Tab("Ma liste", systemImage: "cart", value: AppTab.list) {
                 ShoppingListView()
             }
             .badge(model.state.shoppingList.filter { !$0.checked }.count)
-            Tab("Budget", systemImage: "eurosign.circle.fill", value: AppTab.budget) {
+            Tab("Budget", systemImage: "eurosign.circle", value: AppTab.budget) {
                 BudgetView()
             }
         }
@@ -29,28 +29,17 @@ struct ContentView: View {
         .tabBarMinimizeBehavior(model.isUITest ? .never : .onScrollDown)
         // Apparence choisie dans les Réglages (sinon celle de l'iPhone).
         .preferredColorScheme(model.settings.appearance.colorScheme)
-        // Réglages : roue dentée ⚙︎ en haut des écrans (5 onglets tiennent sur l'iPhone sans « Plus »).
         .sheet(isPresented: $bindable.showSettings) {
-            SettingsView(isSheet: true)
+            SettingsView()
         }
-        .onAppear {
-            if !model.isUITest && model.state.settings.hasSeenOnboarding {
-                model.locationManager.request()
-            }
-        }
-        .onChange(of: model.state) { _, _ in
-            model.save()
-        }
-        // Rayons suivis : relus à chaque retour dans l'app (au plus toutes les 12 h par rayon).
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                Task { await model.refreshTrackedPages() }
-            }
-        }
-        .task {
-            // Au lancement, après le chargement des magasins et des prix.
-            try? await Task.sleep(for: .seconds(10))
-            await model.refreshTrackedPages()
+        // Une dépense ajoutée depuis n'importe quel écran peut franchir 80 % ou 100 % du budget.
+        .alert("Budget courses", isPresented: Binding(
+            get: { model.budgetAlert != nil },
+            set: { if !$0 { model.budgetAlert = nil } }
+        ), presenting: model.budgetAlert) { _ in
+            Button("OK") {}
+        } message: { message in
+            Text(message)
         }
         .fullScreenCover(isPresented: Binding(
             get: { !model.state.settings.hasSeenOnboarding },
@@ -59,6 +48,22 @@ struct ContentView: View {
             }
         )) {
             OnboardingView()
+        }
+        // À chaque retour dans l'app.
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            model.reloadIfNeeded()
+            CookingTimers.shared.restore()
+            CookingTimers.shared.cleanUp()
+            if !model.isUITest {
+                if model.settings.hasSeenOnboarding { model.locationManager.request() }
+                Signature.planReminders()
+            }
+            await UpdateWatch.shared.look()
+            // Rayons suivis (relus au plus toutes les 12 h), après les magasins et les prix de l'écran.
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            await model.refreshTrackedPages()
         }
     }
 }

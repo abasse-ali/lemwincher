@@ -5,37 +5,37 @@ import MapKit
 struct FuelView: View {
     @Environment(AppModel.self) private var model
     @State private var sortByDistance = false
-    @State private var camera: MapCameraPosition = .automatic
-
-    private struct MapPoint: Identifiable {
-        let station: FuelStation
-        let price: Double
-        var id: Int { station.id }
-    }
+    @State private var showMap = false
+    @State private var opened: FuelStation?
 
     var body: some View {
         @Bindable var bindable = model
         let fuel = model.settings.fuelType
         let reference = model.referenceLocation
         let ranked = FuelStats.ranked(model.fuelStations, fuel: fuel)
-        let average = FuelStats.average(ranked, fuel: fuel)
-        let list = sortByDistance ? FuelView.sortedByDistance(ranked, from: reference) : ranked
+        let list = sortByDistance ? Self.sortedByDistance(ranked, from: reference) : ranked
 
         List {
             Section {
                 FuelTypePicker(selection: $bindable.state.settings.fuelType)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-            }
-
-            Section {
-                map(ranked: ranked, fuel: fuel)
-                    .frame(height: 240)
-                    .listRowInsets(EdgeInsets())
+                    .clearListRow(top: 0, bottom: 0)
             }
 
             if let best = ranked.first, let price = best.price(for: fuel)?.value {
                 Section {
-                    summary(best: best, price: price, average: average, fuel: fuel, count: ranked.count)
+                    if let center = reference?.coordinate {
+                        Button {
+                            showMap = true
+                        } label: {
+                            mapCard(ranked, fuel: fuel, center: center)
+                        }
+                        .buttonStyle(PressStyle())
+                        .accessibilityLabel("Carte des stations")
+                        .accessibilityIdentifier("fuelMap")
+                        .clearListRow(top: 0, bottom: 6)
+                    }
+                    summary(best: best, price: price, ranked: ranked, fuel: fuel)
+                        .clearListRow(top: 6, bottom: 0)
                 }
             }
 
@@ -47,10 +47,9 @@ struct FuelView: View {
                     }
                 }
                 if let error = model.fuelError {
-                    Text(error).font(.footnote).foregroundStyle(.secondary)
-                }
-                if !model.fuelLoading && ranked.isEmpty && model.fuelError == nil {
-                    Text("Aucune station ne vend du \(fuel.label) dans un rayon de \(Int(min(max(model.settings.radiusKm, 5), 20))) km (ou prix non communiqués).")
+                    TroubleLabel(text: error)
+                } else if !model.fuelLoading && ranked.isEmpty {
+                    Text("Aucun prix récent de \(fuel.label) à moins de \(Int(min(max(model.settings.radiusKm, 5), 20))) km.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(Array(list.enumerated()), id: \.element.id) { index, station in
@@ -60,8 +59,7 @@ struct FuelView: View {
                         FuelStationRow(station: station,
                                        fuel: fuel,
                                        distance: reference.map { station.location.distance(from: $0) },
-                                       cheapest: station.id == ranked.first?.id,
-                                       average: average)
+                                       cheapest: station.id == ranked.first?.id)
                     }
                     .accessibilityIdentifier(index == 0 ? "fuelStationFirst" : "fuelStation")
                 }
@@ -71,25 +69,17 @@ struct FuelView: View {
                     Text("Plus proches").tag(true)
                 }
                 .pickerStyle(.segmented)
-                .textCase(nil)
-                .padding(.bottom, 4)
+                .padding(.bottom, 6)
             } footer: {
-                Text(sourceText)
+                Text("Prix officiels des stations (prix-carburants.gouv.fr)\(model.fuelUpdated.map { ", chargés " + Fmt.ago($0) } ?? "").")
             }
         }
         .navigationTitle("Carburants")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showMap) { FuelMapView() }
+        .navigationDestination(item: $opened) { FuelStationDetailView(station: $0) }
         .task { await model.refreshFuel() }
         .refreshable { await model.refreshFuel(force: true) }
-        .onChange(of: fuel) { _, _ in camera = .automatic }
-    }
-
-    private var sourceText: String {
-        var text = "Prix officiels publiés par les stations sur prix-carburants.gouv.fr (ministère de l'Économie)"
-        if let updated = model.fuelUpdated {
-            text += ", chargés " + Fmt.ago(updated)
-        }
-        return text + ". Noms des stations : OpenStreetMap."
     }
 
     static func sortedByDistance(_ stations: [FuelStation], from reference: CLLocation?) -> [FuelStation] {
@@ -97,94 +87,131 @@ struct FuelView: View {
         return stations.sorted { $0.location.distance(from: reference) < $1.location.distance(from: reference) }
     }
 
-    // MARK: Carte
-
-    private func map(ranked: [FuelStation], fuel: FuelType) -> some View {
-        let points = ranked.prefix(40).compactMap { station -> MapPoint? in
-            guard let price = station.price(for: fuel)?.value else { return nil }
-            return MapPoint(station: station, price: price)
-        }
-        let low = points.map(\.price).min() ?? 0
-        let high = points.map(\.price).max() ?? 0
-        return Map(position: $camera) {
-            UserAnnotation()
-            if model.settings.useHome, let home = model.settings.home {
-                Marker("Domicile", systemImage: "house.fill", coordinate: home.coordinate)
-                    .tint(Color.blue)
-            }
-            ForEach(points) { point in
-                Annotation(point.station.title, coordinate: point.station.coordinate) {
-                    Text(Fmt.fuel(point.price).replacingOccurrences(of: " €", with: ""))
-                        .font(.caption2.bold().monospacedDigit())
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 3)
-                        .background(FuelView.color(price: point.price, low: low, high: high), in: Capsule())
-                        .foregroundStyle(Color.white)
+    /// La moins chère est toujours sur la carte, avec les stations les plus proches.
+    private func mapCard(_ ranked: [FuelStation], fuel: FuelType, center: CLLocationCoordinate2D) -> some View {
+        let nearest = Self.sortedByDistance(ranked, from: model.referenceLocation).prefix(10)
+        let points = (ranked.prefix(1) + nearest).map(\.coordinate)
+        let region = MapPins.region(around: center, covering: points, size: MapPins.cardSize)
+        let shown = MapPins.spread(ranked, in: region, size: MapPins.cardSize, pin: FuelPin.space, coordinate: \.coordinate)
+        return MapCard(region: region) {
+            HomeMapContent(settings: model.settings, pins: shown.map(\.coordinate), region: region)
+            ForEach(shown) { station in
+                Annotation(station.title, coordinate: station.coordinate) {
+                    FuelPin(price: station.price(for: fuel)?.value ?? 0, cheapest: station.id == ranked.first?.id)
                 }
                 .annotationTitles(.hidden)
             }
         }
-        .mapStyle(.standard(pointsOfInterest: .excludingAll))
     }
 
-    /// Vert pour les moins chères, orange puis rouge pour les plus chères.
-    static func color(price: Double, low: Double, high: Double) -> Color {
-        guard high > low else { return Color.brand }
-        let t = (price - low) / (high - low)
-        if t < 0.34 { return Color.brand }
-        if t < 0.67 { return Color.orange }
-        return Color.red
-    }
-
-    // MARK: Résumé
-
-    private func summary(best: FuelStation, price: Double, average: Double?, fuel: FuelType, count: Int) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label {
-                Text("\(fuel.label) le moins cher : \(Fmt.fuel(price))")
-                    .font(.headline)
-            } icon: {
-                Image(systemName: "fuelpump.fill").foregroundStyle(Color.brand)
-            }
-            Text(Fmt.join(best.title, model.referenceLocation.map { Fmt.distance(best.location.distance(from: $0)) }))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            if let average {
-                let saving = FuelStats.savings(price: price, reference: average)
+    private func summary(best: FuelStation, price: Double, ranked: [FuelStation], fuel: FuelType) -> some View {
+        let saving = FuelStats.average(ranked, fuel: fuel).map { FuelStats.savings(price: price, reference: $0) } ?? 0
+        return Button {
+            opened = best
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(fuel.label) le moins cher")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text(Fmt.fuel(price))
+                    .font(.title.weight(.semibold).monospacedDigit())
+                Text(Fmt.join(best.title, model.referenceLocation.map { Fmt.distance(best.location.distance(from: $0)) }))
+                    .font(.subheadline)
                 if saving >= 0.5 {
-                    Text("Un plein de 50 L y coûte \(Fmt.price(saving, "EUR")) de moins qu'au prix moyen des \(count) stations (\(Fmt.fuel(average))).")
+                    Text("\(Fmt.price(saving, "EUR")) de moins qu'au prix moyen pour un plein de 50 L")
                         .font(.footnote)
                         .foregroundStyle(Color.brand)
                 }
             }
+            .foregroundStyle(Color.primary)
+            .card()
         }
-        .padding(.vertical, 4)
+        .buttonStyle(PressStyle())
     }
 }
 
-/// Choix du carburant : boutons défilants.
+/// Prix d'une station sur la carte ; la moins chère est en vert.
+struct FuelPin: View {
+    /// Place d'une étiquette, avec un peu d'air autour.
+    static let space = CGSize(width: 58, height: 34)
+
+    let price: Double
+    let cheapest: Bool
+
+    var body: some View {
+        Text(Fmt.fuel(price, symbol: false))
+            .font(.footnote.weight(.semibold).monospacedDigit())
+            .foregroundStyle(cheapest ? Color.white : Color.primary)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(cheapest ? Color.brandFill : Look.surface, in: .capsule)
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+    }
+}
+
+/// La grande carte des stations : un prix touché ouvre la fiche de la station.
+struct FuelMapView: View {
+    @Environment(AppModel.self) private var model
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var region: MKCoordinateRegion?
+    @State private var selectedID: Int?
+
+    var body: some View {
+        let fuel = model.settings.fuelType
+        let ranked = FuelStats.ranked(model.fuelStations, fuel: fuel)
+        GeometryReader { proxy in
+            let shown = region.map {
+                MapPins.spread(ranked, in: $0, size: proxy.size, pin: FuelPin.space, coordinate: \.coordinate)
+            } ?? []
+            Map(position: $camera, selection: $selectedID) {
+                HomeMapContent(settings: model.settings, pins: shown.map(\.coordinate), region: region, size: proxy.size)
+                ForEach(shown) { station in
+                    Annotation(station.title, coordinate: station.coordinate) {
+                        FuelPin(price: station.price(for: fuel)?.value ?? 0, cheapest: station.id == ranked.first?.id)
+                    }
+                    .annotationTitles(.hidden)
+                    .tag(station.id)
+                }
+            }
+            .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
+            .mapControls {
+                MapUserLocationButton()
+                MapCompass()
+            }
+            .onMapCameraChange(frequency: .onEnd) { region = $0.region }
+            .onAppear {
+                guard region == nil, let center = model.referenceLocation?.coordinate else { return }
+                let near = MapPins.region(around: center, covering: ranked.map(\.coordinate), size: proxy.size)
+                region = near
+                camera = .region(near)
+            }
+        }
+        .navigationTitle("\(fuel.label) autour de moi")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: Binding(
+            get: { selectedID.flatMap { id in model.fuelStations.first { $0.id == id } } },
+            set: { selectedID = $0?.id }
+        )) { station in
+            FuelStationDetailView(station: station)
+        }
+    }
+}
+
+/// Choix du carburant : puces défilantes.
 struct FuelTypePicker: View {
     @Binding var selection: FuelType
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(FuelType.allCases) { fuel in
-                    Button {
-                        selection = fuel
-                    } label: {
-                        Text(fuel.label)
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(selection == fuel ? Color.brand : Color(.tertiarySystemFill), in: Capsule())
-                            .foregroundStyle(selection == fuel ? Color.white : Color.primary)
-                    }
-                    .buttonStyle(.plain)
+                    Chip(title: fuel.label, selected: selection == fuel) { selection = fuel }
                 }
             }
-            .padding(.horizontal, 16)
         }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
     }
 }
 
@@ -193,55 +220,34 @@ struct FuelStationRow: View {
     let fuel: FuelType
     let distance: Double?
     let cheapest: Bool
-    let average: Double?
-
-    private var subtitle: String {
-        let distanceText: String? = distance.map { Fmt.distance($0) }
-        let updated: Date? = station.price(for: fuel)?.updated
-        let updatedText: String? = updated.map { "MAJ " + Fmt.ago($0) }
-        return Fmt.join(distanceText, FuelStation.prettify(station.city), updatedText)
-    }
-
-    /// "+0,045 € / -0,030 €" par rapport à la moyenne.
-    static func difference(_ value: Double) -> String {
-        (value > 0 ? "+" : "") + Fmt.fuel(value) + " vs moy."
-    }
 
     var body: some View {
+        let price = station.price(for: fuel)
         HStack(spacing: 12) {
-            StoreLogo(url: station.logoURL, size: 36, systemImage: "fuelpump.fill")
+            StoreLogo(url: station.logoURL, systemImage: "fuelpump", chainKey: station.brand)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(station.title).font(.headline).lineLimit(1)
-                    if station.isHighway {
-                        Image(systemName: "road.lanes").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Text(subtitle)
-                    .font(.caption)
+                Text(station.title)
+                    .font(.headline)
+                    .lineLimit(2)
+                Text(Fmt.join(distance.map { Fmt.distance($0) },
+                              station.isHighway ? "autoroute" : nil,
+                              price?.updated.map { Fmt.ago($0) }))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            if let price = station.price(for: fuel)?.value {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(Fmt.fuel(price))
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(cheapest ? Color.brand : Color.primary)
-                    if cheapest {
-                        Text("Le moins cher").font(.caption2.bold()).foregroundStyle(Color.brand)
-                    } else if let average {
-                        Text(FuelStationRow.difference(price - average))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(price <= average ? Color.brand : Color.secondary)
-                    }
-                }
+            if let price {
+                Text(Fmt.fuel(price.value))
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(cheapest ? Color.brand : Color.primary)
+                    .fixedSize()
             }
         }
     }
 }
 
-/// Fiche d'une station : tous ses prix, services et itinéraire.
+/// Fiche d'une station : ses prix, ses services, l'itinéraire.
 struct FuelStationDetailView: View {
     @Environment(AppModel.self) private var model
     let station: FuelStation
@@ -250,70 +256,62 @@ struct FuelStationDetailView: View {
     var body: some View {
         List {
             Section {
-                Map(initialPosition: .region(MKCoordinateRegion(center: station.coordinate,
-                                                                 latitudinalMeters: 800,
-                                                                 longitudinalMeters: 800))) {
-                    Marker(station.title, systemImage: "fuelpump.fill", coordinate: station.coordinate)
-                        .tint(Color.brand)
-                    UserAnnotation()
-                }
-                .frame(height: 180)
-                .listRowInsets(EdgeInsets())
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(station.title).font(.title2.bold())
-                    Text(station.fullAddress).foregroundStyle(.secondary)
-                    if let reference = model.referenceLocation {
-                        Label("À \(Fmt.distance(station.location.distance(from: reference)))", systemImage: "location")
+                VStack(alignment: .leading, spacing: 14) {
+                    MapCard(region: MapPins.region(around: station.coordinate, covering: [], size: MapPins.cardSize), expands: false) {
+                        Marker(station.title, systemImage: "fuelpump.fill", coordinate: station.coordinate)
+                            .tint(Color.brandFill)
+                        UserAnnotation()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(station.title).font(.title2.bold())
+                        Text(Fmt.join(station.fullAddress,
+                                      model.referenceLocation.map { Fmt.distance(station.location.distance(from: $0)) }))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                }
-                .padding(.vertical, 4)
-
-                if let url = station.directionsURL {
-                    Link(destination: url) {
-                        Label("Itinéraire avec Plans", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                    HStack(spacing: 10) {
+                        if let url = station.directionsURL {
+                            Link(destination: url) {
+                                ActionTileLabel(title: "Itinéraire", systemImage: "arrow.triangle.turn.up.right.diamond")
+                            }
+                        }
+                        Button {
+                            showExpense = true
+                        } label: {
+                            ActionTileLabel(title: "Ajouter le plein", systemImage: "eurosign.circle")
+                        }
                     }
+                    .buttonStyle(PressStyle())
                 }
-                Button {
-                    showExpense = true
-                } label: {
-                    Label("J'ai fait le plein (ajouter au budget)", systemImage: "eurosign.circle")
-                }
+                .clearListRow(top: 0, bottom: 0)
             }
 
             Section("Prix au litre") {
                 ForEach(FuelType.allCases) { fuel in
                     if let price = station.price(for: fuel) {
-                        HStack {
-                            Text(fuel.label)
-                            Spacer()
+                        LabeledContent {
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text(Fmt.fuel(price.value)).font(.headline.monospacedDigit())
+                                Text(Fmt.fuel(price.value))
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(Color.primary)
                                 if station.shortages.contains(fuel) {
-                                    Text("En rupture").font(.caption2.bold()).foregroundStyle(Color.red)
+                                    Text("En rupture").font(.caption).foregroundStyle(.red)
                                 } else if let updated = price.updated {
-                                    Text("MAJ " + Fmt.ago(updated)).font(.caption2).foregroundStyle(.secondary)
+                                    Text(Fmt.ago(updated)).font(.caption)
                                 }
                             }
+                        } label: {
+                            Text(fuel.label)
                         }
                     }
                 }
             }
 
-            Section("Services") {
-                if station.open24h {
-                    Label("Automate carte bancaire 24 h/24", systemImage: "creditcard")
-                }
-                if station.isHighway {
-                    Label("Station d'autoroute", systemImage: "road.lanes")
-                }
-                ForEach(station.services, id: \.self) { service in
-                    Text(service)
-                }
-                if station.services.isEmpty && !station.open24h {
-                    Text("Non communiqués").foregroundStyle(.secondary)
+            let services = (station.open24h ? ["Paiement par carte 24 h/24"] : [])
+                + (station.isHighway ? ["Station d'autoroute"] : []) + station.services
+            if !services.isEmpty {
+                Section("Services") {
+                    ForEach(services, id: \.self) { Text($0) }
                 }
             }
         }
@@ -326,45 +324,6 @@ struct FuelStationDetailView: View {
                                            storeName: station.title,
                                            category: .fuel,
                                            note: model.settings.fuelType.label))
-        }
-    }
-}
-
-/// Résumé affiché dans « Autour de moi » : carburant le moins cher.
-struct FuelSummaryRow: View {
-    let fuel: FuelType
-    let best: FuelStation?
-    let distance: Double?
-    let loading: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "fuelpump.fill")
-                .font(.title3)
-                .foregroundStyle(Color.white)
-                .frame(width: 40, height: 40)
-                .background(Color.orange, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Carburant le moins cher").font(.headline)
-                if let best {
-                    Text(Fmt.join(fuel.label, best.title, distance.map { Fmt.distance($0) }))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text(loading ? "Chargement des prix officiels…" : "Prix officiels des stations proches")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 8)
-            if let price = best?.price(for: fuel)?.value {
-                Text(Fmt.fuel(price))
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(Color.brand)
-            } else if loading {
-                ProgressView()
-            }
         }
     }
 }

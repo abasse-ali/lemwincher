@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Fiche recette : quantités pour 1, 2, 4 ou 6 personnes, ingrédients reliés à « Ma liste »,
-/// étapes, mode cuisine pas à pas et vrais prix des courses.
+/// Une recette : quantités pour 1, 2, 4 ou 6 personnes, ingrédients reliés à « Ma liste », étapes,
+/// mode cuisine pas à pas et vrais prix des courses.
 struct RecipeDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -19,9 +19,12 @@ struct RecipeDetailView: View {
     @State private var cooking = false
     @State private var addedMessage: String?
     @State private var prices: [String: ProductSuggestion] = [:]
-    @State private var priceMissing: Set<String> = []
+    /// Ingrédients cherchés sans qu'aucun prix soit connu.
+    @State private var withoutPrice: Set<String> = []
     @State private var pricing = false
-    /// Écrire / modifier / personnaliser (éditeur de Mes recettes).
+    /// Open Prices n'a pas répondu pour au moins un ingrédient.
+    @State private var pricesFailed = false
+    /// Écrire, modifier ou personnaliser (éditeur de Mes recettes).
     @State private var editing: MyRecipeEditorRequest?
     @State private var confirmDelete = false
     /// Copie enregistrée depuis un autre onglet : où la retrouver.
@@ -33,74 +36,33 @@ struct RecipeDetailView: View {
     private var isComposed: Bool { recipe.id.hasPrefix("compose:") }
 
     var body: some View {
-        let scale = recipe.scale(for: people)
-        let listNames = model.listNames
-        let missing = RecipeEngine.missing(recipe, listNames: listNames)
-
         List {
             Section {
-                hero
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-
-            Section {
-                ServingsPicker(people: Binding(get: { people }, set: { chosenPeople = $0 }))
-                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+                header
+                    .clearListRow(top: 0, bottom: 8)
                 Button {
                     cooking = true
                 } label: {
-                    Label("Cuisiner pas à pas", systemImage: "play.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 50)
+                    WideLabel(title: "Cuisiner pas à pas", systemImage: "play.fill")
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Color.brand)
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 12, trailing: 16))
-                .listRowBackground(Color.clear)
+                .primaryButton()
                 .accessibilityIdentifier("startCooking")
-            } header: {
-                Text("Pour combien de personnes ?")
+                .clearListRow(top: 0, bottom: 0)
             }
-
-            ingredientsSection(scale: scale, listNames: listNames, missing: missing)
-
-            Section {
-                ForEach(Array(recipe.steps.enumerated()), id: \.offset) { index, step in
-                    HStack(alignment: .top, spacing: 12) {
-                        Text("\(index + 1)")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(Color.brand)
-                            .frame(width: 28, height: 28)
-                            .background(Color.brand.opacity(0.14), in: Circle())
-                        Text(step)
-                            .font(.body)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.vertical, 2)
-                }
-            } header: {
-                Text("Préparation · \(RecipeFormat.duration(recipe.minutes))")
-            }
-
+            ingredientsSection
+            stepsSection
             pricesSection
         }
-        .listStyle(.insetGrouped)
         .navigationTitle(recipe.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                ShareLink(item: recipe.shareText(people: people)) {
-                    Image(systemName: "square.and.arrow.up")
-                }
                 if !isComposed {
-                    Button {
+                    let favorite = model.isFavorite(recipe: recipe.id)
+                    Button(favorite ? "Retirer des favoris" : "Ajouter aux favoris",
+                           systemImage: favorite ? "star.fill" : "star") {
                         model.toggleFavorite(recipe: recipe.id)
-                    } label: {
-                        Image(systemName: model.isFavorite(recipe: recipe.id) ? "star.fill" : "star")
-                            .foregroundStyle(model.isFavorite(recipe: recipe.id) ? Color.yellow : Color.accentColor)
                     }
-                    .accessibilityLabel(model.isFavorite(recipe: recipe.id) ? "Retirer des favoris" : "Ajouter aux favoris")
                 }
                 recipeMenu
             }
@@ -108,16 +70,7 @@ struct RecipeDetailView: View {
         .fullScreenCover(isPresented: $cooking) {
             CookingModeView(recipe: recipe, people: people)
         }
-        .sheet(item: $editing, onDismiss: {
-            // Nouvelle recette (copie personnalisée) : on l'ouvre dans Recettes, sinon on dit où la trouver.
-            guard let copy = savedCopy else { return }
-            savedCopy = nil
-            if let openRecipe {
-                openRecipe(copy)
-            } else {
-                savedMessage = "« \(copy.name) » est dans Mes recettes (onglet Recettes)."
-            }
-        }) { request in
+        .sheet(item: $editing, onDismiss: openSavedCopy) { request in
             MyRecipeEditor(recipe: request.recipe, isNew: request.isNew) { saved in
                 if request.isNew { savedCopy = saved.recipe }
             }
@@ -129,9 +82,8 @@ struct RecipeDetailView: View {
                     dismiss()
                 }
             }
-            Button("Annuler", role: .cancel) {}
         } message: {
-            Text("Elle disparaît de Mes recettes, de vos favoris et du menu de la semaine.")
+            Text("Elle disparaît aussi de vos favoris et du menu de la semaine.")
         }
         .alert("Recette enregistrée", isPresented: Binding(get: { savedMessage != nil },
                                                           set: { if !$0 { savedMessage = nil } })) {
@@ -142,147 +94,121 @@ struct RecipeDetailView: View {
         .sensoryFeedback(.success, trigger: addedMessage)
     }
 
-    /// « … » : modifier, dupliquer ou supprimer une de mes recettes ; personnaliser une recette de l'app.
+    /// Nouvelle recette (copie personnalisée) : on l'ouvre dans Recettes, sinon on dit où la trouver.
+    private func openSavedCopy() {
+        guard let copy = savedCopy else { return }
+        savedCopy = nil
+        if let openRecipe {
+            openRecipe(copy)
+        } else {
+            savedMessage = "« \(copy.name) » est dans Mes recettes, onglet Recettes."
+        }
+    }
+
+    /// « … » : partager ; modifier, dupliquer ou supprimer une de mes recettes ; personnaliser une recette de l'app.
     private var recipeMenu: some View {
-        Menu {
+        Menu("Plus", systemImage: "ellipsis") {
+            ShareLink("Partager", item: recipe.shareText(people: people))
             if let mine = model.myRecipe(for: recipe.id) {
-                Button {
+                Button("Modifier", systemImage: "pencil") {
                     editing = MyRecipeEditorRequest(recipe: mine, isNew: false)
-                } label: {
-                    Label("Modifier", systemImage: "pencil")
                 }
-                Button {
+                Button("Dupliquer", systemImage: "plus.square.on.square") {
                     var copy = MyRecipe(copying: recipe)
                     copy.name = "\(recipe.name) (copie)"
                     editing = MyRecipeEditorRequest(recipe: copy, isNew: true)
-                } label: {
-                    Label("Dupliquer", systemImage: "plus.square.on.square")
                 }
-                Button(role: .destructive) {
-                    confirmDelete = true
-                } label: {
-                    Label("Supprimer", systemImage: "trash")
+                Section {
+                    Button("Supprimer…", systemImage: "trash", role: .destructive) { confirmDelete = true }
                 }
             } else {
-                Button {
+                Button(isComposed ? "Enregistrer dans mes recettes" : "Personnaliser", systemImage: "square.and.pencil") {
                     editing = MyRecipeEditorRequest(recipe: MyRecipe(copying: recipe), isNew: true)
-                } label: {
-                    Label(isComposed ? "Enregistrer dans mes recettes" : "Personnaliser cette recette",
-                          systemImage: "square.and.pencil")
                 }
             }
-        } label: {
-            Image(systemName: "ellipsis")
         }
-        .accessibilityLabel("Plus d'actions")
         .accessibilityIdentifier("recipeMenu")
     }
 
     // MARK: En-tête
 
-    private var hero: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                Text(recipe.emoji).font(.system(size: 60))
-                Spacer()
-                Text(recipe.isMine ? "\(recipe.course.singular) · Ma recette" : recipe.course.singular)
-                    .font(.caption.bold())
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .glassEffect(.regular, in: Capsule())
-            }
-            Text(recipe.name)
-                .font(.title2.bold())
-                .fixedSize(horizontal: false, vertical: true)
-            Text(recipe.summary)
-                .font(.subheadline)
-                .opacity(0.92)
-                .fixedSize(horizontal: false, vertical: true)
-            FlowLayout(spacing: 14) {
-                Label(RecipeFormat.duration(recipe.minutes), systemImage: "clock")
-                Label("\(recipe.steps.count) étapes", systemImage: "list.number")
-                if recipe.isVegetarian {
-                    Label("Végétarien", systemImage: "leaf.fill")
-                } else if model.settings.noPork {
-                    Label("Sans porc", systemImage: "checkmark.seal.fill")
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 16) {
+                RecipeEmojiBadge(emoji: recipe.emoji, size: 92)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(recipe.name)
+                        .font(.title2.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(Fmt.join(recipe.course.singular, recipe.isMine ? "Ma recette" : nil,
+                                  RecipeFormat.duration(recipe.minutes)))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
             }
-            // iOS 27 : sans style explicite, une étiquette dans une mise en page libre n'affichait que son icône.
-            .labelStyle(.titleAndIcon)
-            .lineLimit(1)
-            .font(.caption.weight(.semibold))
-            .padding(.top, 2)
+            if !recipe.summary.isEmpty {
+                Text(recipe.summary)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let diet = dietText {
+                InlineLabel(diet, systemImage: "checkmark")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .foregroundStyle(.white)
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(recipe.course.gradient, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .card()
+    }
+
+    private var dietText: String? {
+        if recipe.isVegetarian { return "Végétarien" }
+        return model.settings.noPork && !recipe.containsPork ? "Sans porc" : nil
     }
 
     // MARK: Ingrédients
 
-    @ViewBuilder
-    private func ingredientsSection(scale: Double, listNames: [String], missing: [RecipeIngredient]) -> some View {
-        Section {
+    private var ingredientsSection: some View {
+        let scale = recipe.scale(for: people)
+        let listNames = model.listNames
+        let missing = RecipeEngine.missing(recipe, listNames: listNames)
+        return Section("Ingrédients") {
+            ServingsPicker(people: Binding(get: { people }, set: { chosenPeople = $0 }))
             ForEach(recipe.ingredients) { ingredient in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ingredient.name)
-                        if ingredient.pantry {
-                            Text("Dans vos placards").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    Text(ingredient.amount(scale: scale))
-                        .font(.body.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    if !ingredient.pantry {
-                        if RecipeEngine.isInList(ingredient.shopping, listNames: listNames) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(Color.brand)
-                                .accessibilityLabel("Déjà dans ma liste")
-                        } else {
-                            Button {
-                                let added = model.addIngredients([ingredient.shopping])
-                                if added > 0 { addedMessage = "« \(ingredient.shopping) » ajouté à Ma liste" }
-                            } label: {
-                                Image(systemName: "plus.circle")
-                                    .foregroundStyle(Color.brand)
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Ajouter \(ingredient.shopping) à ma liste")
-                        }
+                IngredientRow(ingredient: ingredient, amount: ingredient.amount(scale: scale),
+                              inList: RecipeEngine.isInList(ingredient.shopping, listNames: listNames)) {
+                    if model.addIngredients([ingredient.shopping]) > 0 {
+                        addedMessage = "« \(ingredient.shopping) » ajouté"
                     }
                 }
             }
             if !missing.isEmpty {
                 Button {
                     let added = model.addIngredients(missing.map(\.shopping))
-                    addedMessage = added == 1 ? "1 article ajouté à Ma liste" : "\(added) articles ajoutés à Ma liste"
+                    addedMessage = added == 1 ? "1 article ajouté" : "\(added) articles ajoutés"
                 } label: {
                     Label(missing.count == 1 ? "Ajouter l'ingrédient manquant à ma liste"
-                                             : "Ajouter les \(missing.count) ingrédients manquants à ma liste",
+                              : "Ajouter les \(missing.count) ingrédients à ma liste",
                           systemImage: "cart.badge.plus")
-                        .font(.subheadline.weight(.semibold))
                 }
                 .accessibilityIdentifier("addMissingIngredients")
             }
-            if let addedMessage {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(addedMessage, systemImage: "checkmark.circle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.brand)
-                    Button("Voir ma liste →") { model.selectedTab = .list }
-                        .font(.subheadline.weight(.semibold))
-                        .buttonStyle(.borderless)
+            if let addedMessage { AddedToListRow(text: addedMessage) }
+        }
+    }
+
+    // MARK: Étapes
+
+    private var stepsSection: some View {
+        Section("Préparation") {
+            ForEach(Array(recipe.steps.enumerated()), id: \.offset) { index, step in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    RankDisc(rank: index + 1)
+                    Text(step)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.vertical, 2)
+                .accessibilityElement(children: .combine)
             }
-        } header: {
-            Text("Ingrédients pour \(people) personne\(people > 1 ? "s" : "")")
-        } footer: {
-            Text(missing.isEmpty
-                 ? "Vous avez tout dans « Ma liste »."
-                 : "✓ = déjà dans « Ma liste ». Les articles ajoutés vous proposeront les vrais produits et leurs prix.")
         }
     }
 
@@ -291,57 +217,76 @@ struct RecipeDetailView: View {
     @ViewBuilder
     private var pricesSection: some View {
         let shopping = uniqueShopping
-        let found = shopping.compactMap { prices[$0] }
-        let total = found.compactMap { $0.offer?.price }.reduce(0, +)
-        Section {
-            if prices.isEmpty && priceMissing.isEmpty && !pricing {
-                Button {
-                    Task { await findPrices() }
-                } label: {
-                    Label("Chercher les vrais prix près de chez moi", systemImage: "eurosign.circle")
-                        .font(.subheadline.weight(.semibold))
-                }
-            }
-            ForEach(shopping, id: \.self) { name in
-                if let suggestion = prices[name], let offer = suggestion.offer {
-                    HStack(spacing: 10) {
-                        ProductThumb(url: suggestion.product.imageURL, size: 36, name: suggestion.product.name)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(suggestion.product.name).font(.subheadline).lineLimit(1)
-                            Text(Fmt.join(name, offer.storeName, Fmt.day(offer.date)))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 6)
-                        Text(Fmt.price(offer.price, offer.currency))
-                            .font(.subheadline.bold().monospacedDigit())
-                            .fixedSize()
+        let found = shopping.compactMap { prices[$0]?.offer }
+        let started = pricing || !prices.isEmpty || !withoutPrice.isEmpty || pricesFailed
+        if !shopping.isEmpty {
+            Section {
+                if started {
+                    ForEach(shopping, id: \.self) { name in priceRow(name) }
+                } else {
+                    Button {
+                        Task { await findPrices() }
+                    } label: {
+                        Label("Voir les prix près de chez moi", systemImage: "eurosign.circle")
                     }
-                } else if priceMissing.contains(name) {
+                }
+                if pricesFailed && !pricing {
                     HStack {
-                        Text(name).font(.subheadline)
-                        Spacer()
-                        Text("prix non relevé").font(.caption).foregroundStyle(.tertiary)
+                        TroubleLabel(text: "Open Prices ne répond pas.")
+                        Spacer(minLength: 8)
+                        Button("Réessayer") { Task { await findPrices() } }
+                            .buttonStyle(.borderless)
+                            .font(.subheadline.weight(.medium))
                     }
+                }
+                if !found.isEmpty && !pricing {
+                    LabeledContent("Total") {
+                        Text(Fmt.price(found.map(\.price).reduce(0, +), model.settings.currency))
+                            .monospacedDigit()
+                    }
+                    .font(.headline)
+                    .foregroundStyle(Color.primary)
+                }
+            } header: {
+                Text("Prix des courses")
+            } footer: {
+                if !found.isEmpty && !pricing {
+                    Text("Un paquet de chaque, sans ce qui est déjà dans vos placards.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func priceRow(_ name: String) -> some View {
+        if let suggestion = prices[name], let offer = suggestion.offer {
+            NavigationLink(value: suggestion.product) {
+                HStack(spacing: 12) {
+                    ProductThumb(url: suggestion.product.imageURL, size: 44, name: suggestion.product.name)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(suggestion.product.name).lineLimit(2)
+                        Text(offer.place)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 6)
+                    Text(Fmt.price(offer.price, offer.currency))
+                        .font(.headline.monospacedDigit())
+                        .fixedSize()
+                }
+            }
+        } else {
+            HStack {
+                Text(name)
+                Spacer(minLength: 8)
+                if withoutPrice.contains(name) {
+                    Text("Prix inconnu").font(.footnote)
                 } else if pricing {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text(name).font(.subheadline).foregroundStyle(.secondary)
-                    }
+                    ProgressView()
                 }
             }
-            if !found.isEmpty && !pricing {
-                HStack {
-                    Text("Total des courses").bold()
-                    Spacer()
-                    Text(Fmt.price(total, model.settings.currency)).bold().monospacedDigit()
-                }
-            }
-        } header: {
-            Text("Ce que coûtent les courses")
-        } footer: {
-            Text("Vrais prix relevés (Open Prices et vos relevés), le moins cher trouvé pour chaque ingrédient. Un paquet de chaque, même si la recette n'en utilise qu'une partie. Les articles du placard ne sont pas comptés.")
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -353,19 +298,67 @@ struct RecipeDetailView: View {
         return names
     }
 
-    /// Pour chaque ingrédient : le produit le moins cher avec un vrai prix relevé (sans porc si demandé).
+    /// Pour chaque ingrédient, le produit le moins cher dont le prix est connu ; trois recherches à la fois.
     @MainActor
     private func findPrices() async {
+        guard !pricing else { return }
         pricing = true
+        pricesFailed = false
+        withoutPrice.removeAll()
         defer { pricing = false }
-        for name in uniqueShopping {
-            await model.loadSuggestions(for: name)
-            let items = SuggestionEngine.merge(personal: model.personalSuggestions(for: name),
-                                               remote: model.suggestionResults(for: name).items)
-            if let best = items.first(where: { $0.offer != nil && model.dietAllows($0.product) }) {
-                prices[name] = best
-            } else {
-                priceMissing.insert(name)
+        let names = uniqueShopping.filter { prices[$0] == nil }
+        await withTaskGroup(of: Void.self) { group in
+            for (index, name) in names.enumerated() {
+                if index >= 3 { _ = await group.next() }
+                group.addTask { await findPrice(name) }
+            }
+        }
+    }
+
+    @MainActor
+    private func findPrice(_ name: String) async {
+        await model.loadSuggestions(for: name, pricesOnly: true)
+        let results = model.suggestionResults(for: name)
+        let items = SuggestionEngine.merge(personal: model.personalSuggestions(for: name), remote: results.items)
+        if let best = items.first(where: { $0.offer != nil && model.dietAllows($0.product) }) {
+            prices[name] = best
+        } else if results.pricesUnavailable {
+            pricesFailed = true
+        } else {
+            withoutPrice.insert(name)
+        }
+    }
+}
+
+/// Un ingrédient, sa quantité, et s'il est déjà dans la liste (sinon, le bouton pour l'y mettre).
+private struct IngredientRow: View {
+    let ingredient: RecipeIngredient
+    let amount: String
+    let inList: Bool
+    let onAdd: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ingredient.name)
+                if ingredient.pantry {
+                    Text("Placard").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            Text(amount)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            if !ingredient.pantry {
+                if inList {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.brand)
+                        .frame(width: IconButton.width)
+                        .accessibilityLabel("Déjà dans ma liste")
+                } else {
+                    IconButton(title: "Ajouter \(ingredient.shopping) à ma liste", systemImage: "plus", action: onAdd)
+                }
             }
         }
     }

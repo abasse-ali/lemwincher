@@ -6,15 +6,16 @@ enum BudgetRoute: Hashable {
     case myPrices
 }
 
-/// Onglet "Budget" : budget courses du mois, dépenses, conseils, et mes relevés de prix.
+/// Onglet « Budget » : ce qui reste à dépenser ce mois-ci, les dépenses, et mes relevés de prix.
 struct BudgetView: View {
     @Environment(AppModel.self) private var model
     @State private var showAddExpense = false
     @State private var editing: Expense? = nil
     @State private var showReceipt = false
     @State private var showAddPrice = false
-    @State private var showSettings = false
+    @State private var showBudgetSettings = false
     @State private var showDriveCapture = false
+    @State private var showAllTrips = false
 
     var body: some View {
         let summary = model.budgetSummary
@@ -22,131 +23,67 @@ struct BudgetView: View {
         NavigationStack {
             List {
                 Section {
-                    // Carte héros : anneau du mois, reste à dépenser, rythme par jour.
-                    HeroCard(tint: summary.status == .ok ? .brand : (summary.status == .warning ? .orange : .red)) {
-                        BudgetGauge(summary: summary, currency: currency, onHero: true)
+                    VStack(spacing: 12) {
+                        BudgetCard(summary: summary, currency: currency)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("budgetGauge")
+                        Button {
+                            showAddExpense = true
+                        } label: {
+                            WideLabel(title: "Ajouter une dépense", systemImage: "plus")
+                        }
+                        .primaryButton()
+                        .accessibilityIdentifier("addExpenseButton")
                     }
-                    .accessibilityIdentifier("budgetGauge")
-                    .clearListRow(top: 4, bottom: 10)
-                    Button {
-                        showAddExpense = true
-                    } label: {
-                        Label("Ajouter une dépense", systemImage: "plus")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .primaryGlassButton()
-                    .accessibilityIdentifier("addExpenseButton")
-                    .clearListRow(top: 0, bottom: 4)
+                    .clearListRow(top: 0, bottom: 0)
                 }
 
                 if let tip = model.savingsTip {
                     Section {
-                        Label {
-                            Text("En faisant ces courses chez \(tip.chainName) (\(tip.difference) par rapport à la moyenne), vous auriez économisé environ \(Fmt.price(tip.saving, currency)) ce mois-ci.")
-                        } icon: {
-                            Image(systemName: "lightbulb.fill").foregroundStyle(Color.yellow)
-                        }
-                    } footer: {
-                        if let store = tip.storeName {
-                            Text("Le plus proche : \(store). Estimation d'après le classement des enseignes.")
-                        }
+                        AlertRow(symbol: "lightbulb", tone: .good,
+                                 title: "Jusqu'à \(Fmt.price(tip.saving, currency)) à gagner",
+                                 text: "En faisant ces courses chez \(tip.storeName ?? tip.chainName), dont les prix sont à \(tip.difference) de la moyenne.")
                     }
                 }
 
-                Section {
-                    BudgetChart(points: BudgetEngine.cumulative(summary), budget: summary.budget, currency: currency)
-                        .padding(.vertical, 6)
-                } header: {
-                    Text("Au fil du mois")
-                } footer: {
-                    Text("En vert vos dépenses cumulées, en pointillés le rythme à suivre pour finir le mois à \(Fmt.price(summary.budget, currency)).")
+                if summary.spent > 0 {
+                    Section("Au fil du mois") {
+                        BudgetChart(summary: summary, currency: currency)
+                            .padding(.vertical, 6)
+                    }
                 }
 
-                expensesSection(summary: summary, currency: currency)
-
-                breakdownSection(summary: summary, currency: currency)
-
+                expensesSection(summary, currency: currency)
+                breakdownSections(summary, currency: currency)
                 historySection(currency: currency)
 
                 Section {
                     // Lien « par valeur » : les fiches produit ouvertes depuis Mes prix restent ouvertes
                     // (avec un lien « par vue », la pile revenait en arrière quand la fiche mettait l'app à jour).
                     NavigationLink(value: BudgetRoute.myPrices) {
-                        HStack {
-                            Label("Mes relevés de prix", systemImage: "tag.fill")
-                            Spacer()
-                            Text("\(model.state.myPrices.count)").foregroundStyle(.secondary)
+                        LabeledContent {
+                            Text(Fmt.count(model.state.myPrices.count))
+                        } label: {
+                            Label("Mes relevés de prix", systemImage: "tag")
                         }
                     }
                     .accessibilityIdentifier("myPricesLink")
-                } footer: {
-                    Text("Les prix que vous relevez en magasin, leur évolution, et l'export CSV.")
                 }
             }
             .navigationTitle("Budget")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                    .accessibilityLabel("Réglages du budget")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            showAddExpense = true
-                        } label: {
-                            Label("Ajouter une dépense", systemImage: "eurosign.circle")
-                        }
-                        Button {
-                            showReceipt = true
-                        } label: {
-                            Label("Scanner un ticket de caisse", systemImage: "doc.text.viewfinder")
-                        }
-                        Button {
-                            showAddPrice = true
-                        } label: {
-                            Label("Relever un prix", systemImage: "tag")
-                        }
-                        Button {
-                            showDriveCapture = true
-                        } label: {
-                            Label("Relever des prix sur un site drive", systemImage: "safari")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                    }
+                ToolbarItem(placement: .topBarLeading) { SettingsButton() }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button("Réglages du budget", systemImage: "slider.horizontal.3") { showBudgetSettings = true }
+                    addMenu
                 }
             }
-            .sheet(isPresented: $showAddExpense) {
-                ExpenseEditor(expense: nil)
-            }
-            .sheet(item: $editing) { expense in
-                ExpenseEditor(expense: expense)
-            }
-            .sheet(isPresented: $showReceipt) {
-                ReceiptScanView()
-            }
-            .sheet(isPresented: $showAddPrice) {
-                AddPriceView()
-            }
-            .sheet(isPresented: $showSettings) {
-                BudgetSettingsView()
-            }
-            .sheet(isPresented: $showDriveCapture) {
-                DriveCaptureView(query: "")
-            }
-            .alert("Budget", isPresented: Binding(
-                get: { model.budgetAlert != nil },
-                set: { if !$0 { model.budgetAlert = nil } }
-            )) {
-                Button("OK") { model.budgetAlert = nil }
-            } message: {
-                Text(model.budgetAlert ?? "")
-            }
+            .sheet(isPresented: $showAddExpense) { ExpenseEditor(expense: nil) }
+            .sheet(item: $editing) { ExpenseEditor(expense: $0) }
+            .sheet(isPresented: $showReceipt) { ReceiptScanView() }
+            .sheet(isPresented: $showAddPrice) { AddPriceView() }
+            .sheet(isPresented: $showBudgetSettings) { BudgetSettingsView() }
+            .sheet(isPresented: $showDriveCapture) { DriveCaptureView(query: "") }
             .appDestinations()
             .navigationDestination(for: BudgetRoute.self) { route in
                 switch route {
@@ -156,53 +93,84 @@ struct BudgetView: View {
         }
     }
 
+    private var addMenu: some View {
+        Menu("Ajouter", systemImage: "plus") {
+            Button("Ajouter une dépense", systemImage: "eurosign.circle") { showAddExpense = true }
+            Button("Scanner un ticket de caisse", systemImage: "doc.text.viewfinder") { showReceipt = true }
+            Button("Noter un prix", systemImage: "tag") { showAddPrice = true }
+            Button("Lire les prix d'un site", systemImage: "safari") { showDriveCapture = true }
+        }
+    }
+
     // MARK: Sections
 
-    @ViewBuilder
-    private func expensesSection(summary: BudgetSummary, currency: String) -> some View {
-        Section {
-            if summary.expenses.isEmpty {
-                Text("Aucune dépense ce mois-ci. Après vos courses, touchez « Ajouter une dépense », photographiez le ticket, ou utilisez « J'ai fait mes courses » dans Ma liste.")
+    private func expensesSection(_ summary: BudgetSummary, currency: String) -> some View {
+        let trips = BudgetEngine.trips(summary.expenses)
+        let limit = 8
+        return Section {
+            if trips.isEmpty {
+                Text("Aucune dépense ce mois-ci. Cochez vos articles dans Ma liste, ou scannez votre ticket de caisse.")
                     .foregroundStyle(.secondary)
             }
-            ForEach(summary.expenses) { expense in
-                Button {
-                    editing = expense
-                } label: {
-                    ExpenseRow(expense: expense, currency: currency)
+            ForEach(showAllTrips ? trips : Array(trips.prefix(limit))) { trip in
+                if trip.expenses.count == 1 {
+                    expenseButton(trip.expenses[0], currency: currency) {
+                        ExpenseRow(expense: trip.expenses[0], currency: currency)
+                    }
+                } else {
+                    DisclosureGroup {
+                        ForEach(trip.expenses) { expense in
+                            expenseButton(expense, currency: currency) {
+                                LabeledContent {
+                                    Text(Fmt.price(expense.amount, currency)).monospacedDigit()
+                                } label: {
+                                    Text(expense.note ?? expense.category.label).lineLimit(2)
+                                }
+                                .font(.subheadline)
+                            }
+                        }
+                    } label: {
+                        TripRow(trip: trip, currency: currency)
+                    }
                 }
-                .buttonStyle(.plain)
             }
-            .onDelete { offsets in
-                let ids = Set(offsets.map { summary.expenses[$0].id })
-                model.deleteExpenses(ids: ids)
+            if trips.count > limit && !showAllTrips {
+                Button("Voir les \(trips.count) dépenses") {
+                    withAnimation(.snappy) { showAllTrips = true }
+                }
             }
         } header: {
-            Text("Dépenses du \(summary.period.start.formatted(.dateTime.day().month())) au \(lastDay(summary).formatted(.dateTime.day().month()))")
-        } footer: {
-            if !summary.expenses.isEmpty {
-                Text("Touchez une dépense pour la modifier, balayez vers la gauche pour la supprimer.")
+            Text("Dépenses du mois")
+        }
+    }
+
+    /// Une dépense : la toucher la modifie, la glisser vers la gauche la supprime.
+    private func expenseButton(_ expense: Expense, currency: String, @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            editing = expense
+        } label: {
+            label().contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .trailing) {
+            Button("Supprimer", systemImage: "trash", role: .destructive) {
+                withAnimation(.snappy) { model.deleteExpenses(ids: [expense.id]) }
             }
         }
     }
 
     @ViewBuilder
-    private func breakdownSection(summary: BudgetSummary, currency: String) -> some View {
+    private func breakdownSections(_ summary: BudgetSummary, currency: String) -> some View {
         let byStore = BudgetEngine.shares(summary.expenses) { $0.storeName ?? "Sans magasin" }
         let byCategory = BudgetEngine.shares(summary.expenses) { $0.category.label }
         if byStore.count > 1 {
             Section("Par magasin") {
-                ForEach(byStore.prefix(5)) { share in
-                    ShareBar(share: share, currency: currency, icon: "storefront")
-                }
+                ForEach(byStore.prefix(5)) { ShareBar(share: $0, currency: currency) }
             }
         }
         if byCategory.count > 1 {
             Section("Par catégorie") {
-                ForEach(byCategory) { share in
-                    ShareBar(share: share, currency: currency,
-                             icon: ExpenseCategory.allCases.first { $0.label == share.name }?.icon ?? "circle")
-                }
+                ForEach(byCategory) { ShareBar(share: $0, currency: currency) }
             }
         }
     }
@@ -213,149 +181,217 @@ struct BudgetView: View {
                                            startDay: model.settings.budgetStartDay,
                                            count: 6)
         if history.filter({ $0.total > 0 }).count >= 2 {
-            Section {
-                BudgetHistoryChart(history: history, budget: model.settings.budgetAmount)
+            Section("Mois précédents") {
+                BudgetHistoryChart(history: history, budget: model.settings.budgetAmount, currency: currency)
                     .padding(.vertical, 6)
-            } header: {
-                Text("Mois précédents")
-            } footer: {
-                let past = history.dropLast().filter { $0.total > 0 }
-                if !past.isEmpty {
-                    let average = past.reduce(0) { $0 + $1.total } / Double(past.count)
-                    Text("Moyenne des mois précédents : \(Fmt.price(average, currency)).")
-                }
             }
         }
-    }
-
-    private func lastDay(_ summary: BudgetSummary) -> Date {
-        Calendar.current.date(byAdding: .day, value: -1, to: summary.period.end) ?? summary.period.end
     }
 }
 
-// MARK: - Jauge
+// MARK: - Carte du mois
 
-struct BudgetGauge: View {
+/// Le chiffre qui compte : ce qu'on peut encore dépenser, puis où on en est.
+struct BudgetCard: View {
     let summary: BudgetSummary
     let currency: String
-    /// Sur une carte héros (fond coloré) : anneau et chiffres en blanc.
-    var onHero = false
+    @ScaledMetric(relativeTo: .largeTitle) private var amountSize: CGFloat = 46
 
-    private var color: Color {
-        if onHero { return .white }
-        switch summary.status {
-        case .ok: return Color.brand
-        case .warning: return Color.orange
-        case .over: return Color.red
-        }
-    }
+    private var over: Bool { summary.status == .over }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 18) {
-                ZStack {
-                    Circle()
-                        .stroke(onHero ? Color.white.opacity(0.22) : Color(.tertiarySystemFill), lineWidth: 14)
-                    Circle()
-                        .trim(from: 0, to: min(summary.fraction, 1))
-                        .stroke(color, style: StrokeStyle(lineWidth: 14, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .shadow(color: onHero ? .black.opacity(0.18) : .clear, radius: 4)
-                        .animation(.smooth(duration: 0.6), value: summary.fraction)
-                    VStack(spacing: 0) {
-                        Text("\(Int((summary.fraction * 100).rounded())) %")
-                            .font(.title3.bold().monospacedDigit())
-                            .contentTransition(.numericText(value: summary.fraction))
-                        Text("dépensé").font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: 110, height: 110)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(summary.remaining >= 0 ? "Il reste" : "Dépassement")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Text(Fmt.price(abs(summary.remaining), currency))
-                        .font(.largeTitle.bold().monospacedDigit())
-                        .foregroundStyle(color)
-                        .contentTransition(.numericText(value: summary.remaining))
-                        .minimumScaleFactor(0.6)
-                        .lineLimit(1)
-                    Text("\(Fmt.price(summary.spent, currency)) sur \(Fmt.price(summary.budget, currency))")
-                        .font(.subheadline.monospacedDigit())
-                    Text(daysText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(over ? "Dépensé en trop ce mois-ci" : "À dépenser ce mois-ci")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text(Fmt.price(abs(summary.remaining), currency))
+                    .font(.system(size: amountSize, weight: .bold))
+                    .foregroundStyle(over ? Color.red : Color.primary)
+                    .contentTransition(.numericText(value: summary.remaining))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
             }
-            Text(summary.message(currency: currency))
-                .font(.footnote)
-                .foregroundStyle(onHero || summary.status == .ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(color))
+            Track(value: summary.fraction, tone: over ? .alert : .good, height: 10)
+                .animation(.smooth(duration: 0.6), value: summary.fraction)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(Fmt.price(summary.spent, currency)) dépensés sur \(Fmt.price(summary.budget, currency))")
+                    .font(.subheadline.weight(.medium))
+                Text(days)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if let warning = summary.warning(currency: currency) {
+                InlineLabel(warning, systemImage: "exclamationmark.circle", spacing: 8)
+                    .font(.footnote)
+                    .foregroundStyle(over ? Color.red : Color.primary)
+            }
         }
-        .padding(.vertical, 6)
+        .card(padding: 20)
     }
 
-    private var daysText: String {
-        let days = summary.daysLeft
-        let plural = days > 1 ? "s" : ""
-        guard summary.remaining > 0 else { return "\(days) jour\(plural) restant\(plural)" }
-        return "\(days) jour\(plural) restant\(plural) · \(Fmt.price(summary.dailyAllowance, currency)) par jour"
+    private var days: String {
+        let count = summary.daysLeft == 1 ? "Dernier jour du mois" : "\(summary.daysLeft) jours restants"
+        return over ? count : "\(count) · \(Fmt.price(summary.dailyAllowance, currency)) par jour"
     }
 }
 
 // MARK: - Graphiques
 
+/// Dépenses cumulées du mois (ligne verte) et rythme prévu pour finir au budget (pointillés).
 struct BudgetChart: View {
-    let points: [BudgetPoint]
+    let summary: BudgetSummary
+    let currency: String
+    @State private var touched: Date? = nil
+
+    /// Une date par semaine, sauf trop près du bord droit, où elle serait coupée.
+    private var weeks: [Date] {
+        stride(from: 0, through: summary.period.days - 5, by: 7).compactMap {
+            Calendar.current.date(byAdding: .day, value: $0, to: summary.period.start)
+        }
+    }
+
+    var body: some View {
+        let points = BudgetEngine.cumulative(summary)
+        let spent = points.filter { $0.series == BudgetPoint.spent }
+        let pace = points.filter { $0.series == BudgetPoint.pace }
+        let selected = touched.flatMap { date in spent.last { $0.date <= date } ?? spent.first }
+        VStack(alignment: .leading, spacing: 14) {
+            caption(selected)
+            Chart {
+                ForEach(pace) { point in
+                    LineMark(x: .value("Jour", point.date), y: .value("Montant", point.amount),
+                             series: .value("Courbe", point.series))
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                        .foregroundStyle(Color.secondary)
+                }
+                ForEach(spent) { point in
+                    LineMark(x: .value("Jour", point.date), y: .value("Montant", point.amount),
+                             series: .value("Courbe", point.series))
+                        .interpolationMethod(.stepEnd)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        .foregroundStyle(Color.brand)
+                }
+                if let selected {
+                    RuleMark(x: .value("Jour", selected.date))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                        .foregroundStyle(Color.secondary.opacity(0.5))
+                }
+                if let end = selected ?? spent.last {
+                    PointMark(x: .value("Jour", end.date), y: .value("Montant", end.amount))
+                        .symbolSize(70)
+                        .foregroundStyle(Color.brand)
+                }
+            }
+            .chartXAxis {
+                AxisMarks(values: weeks) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.day().month(.abbreviated).locale(Fmt.french))
+                }
+            }
+            .chartYAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let amount = value.as(Double.self) {
+                            Text(Fmt.wholePrice(amount, currency))
+                        }
+                    }
+                }
+            }
+            .chartXSelection(value: $touched)
+            .frame(height: 180)
+            .accessibilityLabel("Dépenses au fil du mois")
+
+            HStack(spacing: 16) {
+                HStack(spacing: 6) {
+                    Capsule().fill(Color.brand).frame(width: 16, height: 3)
+                    Text("Dépensé")
+                }
+                HStack(spacing: 6) {
+                    DashedLine().frame(width: 18, height: 2)
+                    Text("Rythme prévu")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// En avance ou en retard sur le rythme prévu ; sous le doigt, le total du jour.
+    private func caption(_ selected: BudgetPoint?) -> some View {
+        let expected = summary.budget * Double(summary.daysElapsed) / Double(summary.period.days)
+        let gap = expected - summary.spent
+        let title = selected.map { Fmt.price($0.amount, currency) } ?? Fmt.price(abs(gap), currency)
+        let text = selected.map { "dépensés au \($0.date.formatted(.dateTime.day().month(.wide).locale(Fmt.french)))" }
+            ?? (gap >= 0 ? "de moins que le rythme prévu" : "de plus que le rythme prévu")
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.title3.weight(.semibold))
+            Text(text).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Trait en pointillés d'une légende.
+struct DashedLine: View {
+    var body: some View {
+        GeometryReader { proxy in
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: proxy.size.height / 2))
+                path.addLine(to: CGPoint(x: proxy.size.width, y: proxy.size.height / 2))
+            }
+            .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+        }
+    }
+}
+
+/// Six derniers mois : le mois en cours en vert, les autres en gris, le budget en pointillés.
+struct BudgetHistoryChart: View {
+    let history: [PeriodTotal]
     let budget: Double
     let currency: String
 
     var body: some View {
-        Chart {
-            ForEach(points) { point in
-                LineMark(x: .value("Jour", point.date),
-                         y: .value("Montant", point.amount))
-                    .foregroundStyle(by: .value("Courbe", point.series))
-                    .lineStyle(point.series == "Rythme idéal" ? StrokeStyle(lineWidth: 1.5, dash: [5, 4]) : StrokeStyle(lineWidth: 3))
-                    .interpolationMethod(point.series == "Rythme idéal" ? InterpolationMethod.linear : InterpolationMethod.stepEnd)
+        let past = history.dropLast().filter { $0.total > 0 }
+        let average = past.isEmpty ? 0 : past.reduce(0) { $0 + $1.total } / Double(past.count)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Fmt.price(average, currency)).font(.title3.weight(.semibold))
+                Text("en moyenne par mois, mois en cours exclu").font(.footnote).foregroundStyle(.secondary)
             }
-            RuleMark(y: .value("Budget", budget))
-                .foregroundStyle(Color.red.opacity(0.6))
-                .annotation(position: .top, alignment: .leading) {
-                    Text("Budget \(Fmt.price(budget, currency))")
-                        .font(.caption2)
-                        .foregroundStyle(Color.red)
+            Chart {
+                ForEach(history) { item in
+                    BarMark(x: .value("Mois", month(item)), y: .value("Dépensé", item.total), width: .fixed(24))
+                        .cornerRadius(5)
+                        .foregroundStyle(item.id == history.last?.id ? Color.brand : Color.secondary.opacity(0.4))
+                        .annotation(position: .top, spacing: 4) {
+                            if item.total > 0 {
+                                Text(Fmt.wholePrice(item.total, currency))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                 }
+                RuleMark(y: .value("Budget", budget))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    .foregroundStyle(Color.secondary)
+            }
+            .chartYAxis(.hidden)
+            .frame(height: 160)
+            .accessibilityLabel("Dépenses des six derniers mois")
+
+            HStack(spacing: 6) {
+                DashedLine().frame(width: 18, height: 2)
+                Text("Budget : \(Fmt.wholePrice(budget, currency))")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
-        .chartForegroundStyleScale(["Dépensé": Color.brand, "Rythme idéal": Color.gray])
-        .chartLegend(position: .bottom, alignment: .leading)
-        .frame(height: 200)
     }
-}
 
-struct BudgetHistoryChart: View {
-    let history: [PeriodTotal]
-    let budget: Double
-
-    var body: some View {
-        Chart {
-            ForEach(history) { item in
-                BarMark(x: .value("Mois", item.period.start, unit: .month),
-                        y: .value("Dépensé", item.total))
-                    .foregroundStyle(item.total > budget ? Color.red : Color.brand)
-                    .cornerRadius(4)
-            }
-            RuleMark(y: .value("Budget", budget))
-                .foregroundStyle(Color.red.opacity(0.6))
-                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        }
-        .chartXAxis {
-            AxisMarks(values: .stride(by: .month)) { _ in
-                AxisValueLabel(format: .dateTime.month(.abbreviated))
-            }
-        }
-        .frame(height: 160)
+    private func month(_ item: PeriodTotal) -> String {
+        item.period.start.formatted(.dateTime.month(.abbreviated).locale(Fmt.french))
     }
 }
 
@@ -367,57 +403,65 @@ struct ExpenseRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: expense.category.icon)
-                .font(.headline)
-                .foregroundStyle(Color.white)
-                .frame(width: 36, height: 36)
-                .background(Color.brand.opacity(0.85), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            IconTile(systemImage: expense.category.icon, tone: .plain)
             VStack(alignment: .leading, spacing: 2) {
                 Text(expense.storeName ?? expense.category.label).lineLimit(1)
-                Text(Fmt.join(Fmt.day(expense.date),
-                              expense.itemCount.map { "\($0) article\($0 > 1 ? "s" : "")" },
-                              expense.note))
-                    .font(.caption)
+                Text(Fmt.join(Fmt.day(expense.date), expense.note))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
             Text(Fmt.price(expense.amount, currency))
                 .font(.headline.monospacedDigit())
+                .fixedSize()
         }
-        .contentShape(Rectangle())
     }
 }
 
+/// Plusieurs achats du même jour dans le même magasin : un seul passage en caisse.
+struct TripRow: View {
+    let trip: ShoppingTrip
+    let currency: String
+
+    var body: some View {
+        let first = trip.expenses[0]
+        HStack(spacing: 12) {
+            IconTile(systemImage: first.category.icon, tone: .plain)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(first.storeName ?? first.category.label).lineLimit(1)
+                Text(Fmt.join(Fmt.day(first.date), "\(trip.expenses.count) achats"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Text(Fmt.price(trip.total, currency))
+                .font(.headline.monospacedDigit())
+                .fixedSize()
+        }
+    }
+}
+
+/// Part d'un magasin ou d'une catégorie dans les dépenses du mois.
 struct ShareBar: View {
     let share: SpendingShare
     let currency: String
-    let icon: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Label(share.name, systemImage: icon).lineLimit(1)
-                Spacer()
-                Text(Fmt.price(share.total, currency)).monospacedDigit()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(share.name).lineLimit(1)
+                Spacer(minLength: 8)
                 Text("\(Int((share.fraction * 100).rounded())) %")
-                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .frame(width: 40, alignment: .trailing)
+                Text(Fmt.price(share.total, currency))
+                    .fixedSize()
             }
-            .font(.subheadline)
-            GeometryReader { proxy in
-                Capsule()
-                    .fill(Color(.tertiarySystemFill))
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.brand)
-                            .frame(width: max(4, proxy.size.width * share.fraction))
-                    }
-            }
-            .frame(height: 6)
+            .font(.subheadline.monospacedDigit())
+            Track(value: share.fraction, height: 6)
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -439,8 +483,8 @@ struct ExpenseEditor: View {
     @State private var storeID: String
     @State private var category: ExpenseCategory
     @State private var note: String
-    @State private var itemCount: Int?
     @State private var applyAfterSave = true
+    @FocusState private var typing: Bool
 
     init(expense: Expense?, prefill: Expense? = nil, clearOptionLabel: String? = nil, onSaved: (() -> Void)? = nil) {
         original = expense
@@ -448,14 +492,13 @@ struct ExpenseEditor: View {
         self.onSaved = onSaved
         self.clearOptionLabel = clearOptionLabel
         let source = expense ?? prefill
-        let amount = source.map { String(format: "%.2f", $0.amount).replacingOccurrences(of: ".", with: ",") } ?? ""
-        _amountText = State(initialValue: (source?.amount ?? 0) > 0 ? amount : "")
+        let amount = source?.amount ?? 0
+        _amountText = State(initialValue: amount > 0 ? Fmt.amount(amount) : "")
         _date = State(initialValue: source?.date ?? Date())
         _storeID = State(initialValue: source?.storeID ?? "")
         initialStoreID = source?.storeID ?? ""
         _category = State(initialValue: source?.category ?? .groceries)
         _note = State(initialValue: source?.note ?? "")
-        _itemCount = State(initialValue: source?.itemCount)
     }
 
     private var amount: Double? {
@@ -466,35 +509,35 @@ struct ExpenseEditor: View {
 
     private var storeChoices: [Store] { model.storesByDistance() }
 
+    /// « Il restera 39,06 € ce mois-ci. » (seulement pour une dépense du mois en cours).
+    private var consequence: String? {
+        let summary = model.budgetSummary
+        guard let amount, original == nil, summary.period.contains(date) else { return nil }
+        let left = summary.remaining - amount
+        return left >= 0
+            ? "Il restera \(Fmt.price(left, model.settings.currency)) ce mois-ci."
+            : "Le budget du mois sera dépassé de \(Fmt.price(-left, model.settings.currency))."
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    HStack {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         TextField("0,00", text: $amountText)
                             .keyboardType(.decimalPad)
-                            .font(.largeTitle.bold().monospacedDigit())
+                            .focused($typing)
+                            .font(.largeTitle.bold())
                             .accessibilityIdentifier("expenseAmount")
-                        Text(model.settings.currency).foregroundStyle(.secondary)
+                        Text(Fmt.symbol(model.settings.currency))
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
                     }
-                } header: {
-                    Text("Montant")
                 } footer: {
-                    let summary = model.budgetSummary
-                    if let amount, original == nil {
-                        let left = summary.remaining - amount
-                        Text(left >= 0
-                             ? "Après cette dépense, il restera \(Fmt.price(left, model.settings.currency)) ce mois-ci."
-                             : "Cette dépense dépasse le budget du mois de \(Fmt.price(-left, model.settings.currency)).")
-                    }
+                    if let consequence { Text(consequence) }
                 }
 
                 Section {
-                    Picker("Catégorie", selection: $category) {
-                        ForEach(ExpenseCategory.allCases) { category in
-                            Label(category.label, systemImage: category.icon).tag(category)
-                        }
-                    }
                     Picker("Magasin", selection: $storeID) {
                         Text("Aucun").tag("")
                         ForEach(storeChoices) { store in
@@ -502,6 +545,11 @@ struct ExpenseEditor: View {
                         }
                     }
                     .pickerStyle(.navigationLink)
+                    Picker("Catégorie", selection: $category) {
+                        ForEach(ExpenseCategory.allCases) { category in
+                            Text(category.label).tag(category)
+                        }
+                    }
                     DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: .date)
                     TextField("Note (facultatif)", text: $note)
                 }
@@ -521,7 +569,7 @@ struct ExpenseEditor: View {
                     }
                 }
             }
-            .navigationTitle(original == nil ? "Nouvelle dépense" : "Modifier la dépense")
+            .navigationTitle("Dépense")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -531,6 +579,10 @@ struct ExpenseEditor: View {
                     Button("Enregistrer") { save() }
                         .disabled(amount == nil)
                 }
+            }
+            .onAppear {
+                // Nouvelle dépense : on tape le montant tout de suite.
+                if original == nil && prefill == nil { typing = true }
             }
         }
     }
@@ -553,7 +605,6 @@ struct ExpenseEditor: View {
             expense.chainKey = nil
         }
         expense.note = note.nilIfBlank?.trimmed
-        expense.itemCount = itemCount
         if original == nil {
             model.addExpense(expense)
             if applyAfterSave { onSaved?() }
@@ -573,42 +624,46 @@ struct BudgetSettingsView: View {
 
     var body: some View {
         @Bindable var bindable = model
+        let currency = model.settings.currency
         NavigationStack {
             Form {
-                Section {
-                    HStack {
+                Section("Budget courses par mois") {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         TextField("100", text: $amountText)
                             .keyboardType(.decimalPad)
-                            .font(.title2.bold().monospacedDigit())
+                            .font(.largeTitle.bold())
                             .onChange(of: amountText) { _, text in
                                 if let value = Double(text.replacingOccurrences(of: ",", with: ".")), value > 0 {
                                     model.state.settings.budgetAmount = value
                                 }
                             }
-                        Text("\(model.settings.currency) par mois").foregroundStyle(.secondary)
+                        Text(Fmt.symbol(currency))
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
                     }
-                    HStack {
+                    HStack(spacing: 8) {
                         ForEach([100.0, 150, 200, 300], id: \.self) { value in
-                            Button(Fmt.price(value, model.settings.currency)) {
-                                amountText = String(format: "%.0f", value)
-                            }
-                            .buttonStyle(.glass)
-                            .controlSize(.small)
+                            Button(Fmt.wholePrice(value, currency)) { amountText = Fmt.decimal(value) }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .tint(model.settings.budgetAmount == value ? Color.brand : Color.secondary)
                         }
                     }
-                } header: {
-                    Text("Budget courses")
+                    .font(.subheadline.weight(.medium))
                 }
 
                 Section {
-                    Picker("Le budget repart le", selection: $bindable.state.settings.budgetStartDay) {
+                    Picker("Le budget repart", selection: $bindable.state.settings.budgetStartDay) {
                         ForEach(1...28, id: \.self) { day in
-                            Text(day == 1 ? "1er du mois" : "\(day) du mois").tag(day)
+                            Text(day == 1 ? "le 1er du mois" : "le \(day) du mois").tag(day)
                         }
                     }
-                    Toggle("Me prévenir à 80 % et à 100 %", isOn: $bindable.state.settings.budgetAlerts)
                 } footer: {
-                    Text("Choisissez par exemple le jour où vous recevez votre salaire. Les alertes arrivent dès qu'une dépense fait franchir le seuil.")
+                    Text("Le jour de votre paie, par exemple.")
+                }
+
+                Section {
+                    Toggle("Me prévenir à 80 % et à 100 %", isOn: $bindable.state.settings.budgetAlerts)
                 }
             }
             .navigationTitle("Réglages du budget")
@@ -618,9 +673,7 @@ struct BudgetSettingsView: View {
                     Button("OK") { dismiss() }
                 }
             }
-            .onAppear {
-                amountText = String(format: "%.0f", model.settings.budgetAmount)
-            }
+            .onAppear { amountText = Fmt.decimal(model.settings.budgetAmount) }
         }
     }
 }

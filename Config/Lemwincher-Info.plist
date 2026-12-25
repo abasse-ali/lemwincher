@@ -14,7 +14,12 @@
 	<!-- Minuteurs du mode cuisine dans la Dynamic Island et sur l'écran verrouillé. -->
 	<key>NSSupportsLiveActivities</key>
 	<true/>
-	<!-- Écran de lancement : le citron sur fond vert (vert très sombre en mode sombre). -->
+	<!-- Pour savoir si AltStore est sur l'iPhone (Services/AltStore.swift). -->
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>altstore-classic</string>
+	</array>
+	<!-- Écran de lancement : le citron sur le fond des écrans de l'app, clair ou sombre. -->
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

@@ -25,6 +25,11 @@ struct PriceOffer: Hashable {
         self.source = source
     }
 
+    /// Où et quand : « Lidl Minimes · 1,2 km · hier ».
+    var place: String {
+        Fmt.join(storeName, distance.map { Fmt.distance($0) }, source, Fmt.day(date))
+    }
+
     init(_ obs: PriceObservation, reference: CLLocation?, isLocal: Bool) {
         self.init(price: obs.price, currency: obs.currency, storeName: obs.storeName,
                   distance: obs.distance(from: reference), date: obs.date, isLocal: isLocal)
@@ -47,8 +52,13 @@ struct SuggestionResults {
     var hasMore = false
     var loading = false
     var loaded = false
+    /// Les produits qui ont un prix relevé sont là (le catalogue complet peut encore manquer).
+    var priced = false
     /// Open Prices n'a pas répondu : les prix sont à recharger (bouton Réessayer, ou au prochain dépliage).
     var pricesUnavailable = false
+
+    /// Les prix ne sont pas encore arrivés (et Open Prices n'a pas dit non).
+    var pricing: Bool { !priced && (loading || !pricesUnavailable) }
 }
 
 enum SuggestionEngine {

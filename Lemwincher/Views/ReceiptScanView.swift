@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Ticket de caisse en photo -> liste d'articles et de prix à ajouter à « Mes prix ».
+/// Ticket de caisse en photo : ses articles et leurs prix, à vérifier puis à ajouter à « Mes prix ».
 struct ReceiptScanView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -15,6 +15,8 @@ struct ReceiptScanView: View {
     @State private var message: String? = nil
     @State private var storeHint: String? = nil
     @State private var addToBudget = true
+    /// Remplacer les achats déjà cochés dans la liste, une fois choisi à la main.
+    @State private var replaceChoice: Bool? = nil
 
     /// Montant du ticket : le total lu, sinon la somme des articles cochés.
     private var receiptAmount: Double { detectedTotal ?? includedTotal }
@@ -29,6 +31,16 @@ struct ReceiptScanView: View {
         includedItems.reduce(0) { $0 + $1.price * Double($1.quantity) }
     }
 
+    /// Achats cochés dans la liste le jour du ticket : il les contient sans doute.
+    private var alreadyCounted: [Expense] { BudgetEngine.listPurchases(model.state.expenses, on: date) }
+
+    /// D'office quand ils viennent tous du magasin du ticket.
+    private var replacesCounted: Bool {
+        replaceChoice ?? alreadyCounted.allSatisfy { purchase in
+            selectedStore.map { BudgetEngine.matches(purchase, store: $0) } ?? false
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -37,20 +49,9 @@ struct ReceiptScanView: View {
                 } else {
                     storeSection
                     itemsSection
+                    budgetSection
                     Section {
-                        Toggle(isOn: $addToBudget) {
-                            Label("Ajouter \(Fmt.price(receiptAmount, model.settings.currency)) au budget du mois",
-                                  systemImage: "eurosign.circle")
-                        }
-                    } footer: {
-                        Text("La dépense apparaîtra dans l'onglet Budget.")
-                    }
-                    Section {
-                        Button {
-                            showCamera = true
-                        } label: {
-                            Label("Reprendre une photo", systemImage: "camera")
-                        }
+                        Button("Reprendre la photo", systemImage: "camera") { showCamera = true }
                     }
                 }
             }
@@ -65,16 +66,7 @@ struct ReceiptScanView: View {
                         .disabled(selectedStore == nil || includedItems.isEmpty)
                 }
             }
-            .overlay {
-                if processing {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("Lecture du ticket…")
-                    }
-                    .padding(24)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                }
-            }
+            .busy(processing ? "Lecture du ticket…" : nil)
             .fullScreenCover(isPresented: $showCamera) {
                 CameraPicker { image in
                     showCamera = false
@@ -96,45 +88,31 @@ struct ReceiptScanView: View {
 
     private var introSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 12) {
-                Label("Ajoutez tous les prix d'un coup", systemImage: "doc.text.viewfinder")
-                    .font(.headline)
-                Text("Photographiez votre ticket de caisse bien à plat, en entier et bien éclairé. Lemwincher lit les articles et leurs prix ; vous vérifiez, puis les prix sont ajoutés à « Mes prix » et le montant à votre budget du mois.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Button {
-                    showCamera = true
-                } label: {
-                    Label("Photographier le ticket", systemImage: "camera.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                if let message {
-                    Text(message).font(.footnote).foregroundStyle(Color.orange)
-                }
+            ContentUnavailableView {
+                Label("Tous vos prix d'un coup", systemImage: "doc.text.viewfinder")
+            } description: {
+                Text("Posez le ticket bien à plat, en entier et bien éclairé. Il est lu sur l'iPhone, la photo ne part nulle part.")
+            } actions: {
+                Button("Photographier le ticket") { showCamera = true }
+                    .primaryButton()
+                if let message { TroubleLabel(text: message) }
             }
-            .padding(.vertical, 6)
-        } footer: {
-            Text("La lecture se fait sur l'iPhone : la photo n'est envoyée nulle part.")
+            .listRowBackground(Color.clear)
         }
     }
 
     private var storeSection: some View {
         Section {
             Picker("Magasin", selection: $storeID) {
-                Text("Choisir…").tag("")
+                Text("Choisir").tag("")
                 ForEach(storeChoices) { store in
                     Text(store.name).tag(store.id)
                 }
             }
             .pickerStyle(.navigationLink)
             DatePicker("Date des achats", selection: $date, in: ...Date(), displayedComponents: .date)
-        } header: {
-            Text("Magasin et date")
         } footer: {
-            if let storeHint {
-                Text(storeHint)
-            }
+            if let storeHint { Text(storeHint) }
         }
     }
 
@@ -145,19 +123,43 @@ struct ReceiptScanView: View {
             }
             .onDelete { offsets in items.remove(atOffsets: offsets) }
         } header: {
-            Text("\(includedItems.count) article\(includedItems.count > 1 ? "s" : "") reconnu\(includedItems.count > 1 ? "s" : "")")
+            Text(includedItems.count > 1 ? "\(includedItems.count) articles lus" : "\(includedItems.count) article lu")
         } footer: {
             Text(totalText)
         }
     }
 
+    @ViewBuilder
+    private var budgetSection: some View {
+        let currency = model.settings.currency
+        let counted = alreadyCounted
+        let asks = addToBudget && !counted.isEmpty
+        Section {
+            Toggle("Ajouter \(Fmt.price(receiptAmount, currency)) à mes dépenses", isOn: $addToBudget)
+            if asks {
+                let articles = counted.reduce(0) { $0 + ($1.itemCount ?? 1) }
+                let amount = counted.reduce(0) { $0 + $1.amount }
+                Toggle(isOn: Binding(get: { replacesCounted }, set: { replaceChoice = $0 })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Remplacer les achats de Ma liste")
+                        Text("\(articles) article\(articles > 1 ? "s" : "") ce jour-là, \(Fmt.price(amount, currency))")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } footer: {
+            if asks {
+                Text("À activer s'ils sont sur ce ticket, pour ne pas les compter deux fois.")
+            }
+        }
+    }
+
     private var totalText: String {
         let currency = model.settings.currency
-        var text = "Total des articles cochés : \(Fmt.price(includedTotal, currency))."
-        if let detectedTotal {
-            text += " Total du ticket : \(Fmt.price(detectedTotal, currency))."
-        }
-        return text + " Corrigez les noms si besoin (ils servent à retrouver le produit) et décochez ce qui n'est pas un article."
+        var text = "Articles cochés : \(Fmt.price(includedTotal, currency))"
+        if let detectedTotal { text += ", total du ticket : \(Fmt.price(detectedTotal, currency))" }
+        return text + ". Corrigez les noms si besoin, et décochez ce qui n'est pas un article."
     }
 
     // MARK: Actions
@@ -172,7 +174,7 @@ struct ReceiptScanView: View {
         detectedTotal = ReceiptParser.total(fromRows: rows)
         processing = false
         if found.isEmpty {
-            message = "Aucun article reconnu. Reprenez la photo de plus près, ticket bien à plat."
+            message = "Aucun article reconnu : reprenez la photo de plus près."
             return
         }
         items = found
@@ -182,7 +184,7 @@ struct ReceiptScanView: View {
             if storeID.isEmpty || selectedStore?.chainKey != key {
                 storeID = store.id
             }
-            storeHint = "Enseigne lue sur le ticket : \(Chain.displayName(for: key) ?? key). Vérifiez le magasin."
+            storeHint = "\(Chain.displayName(for: key) ?? key) est écrit sur le ticket : vérifiez le magasin."
         }
     }
 
@@ -203,7 +205,8 @@ struct ReceiptScanView: View {
                                      chainKey: store.chainKey,
                                      category: .groceries,
                                      note: "Ticket de caisse",
-                                     itemCount: includedItems.reduce(0) { $0 + $1.quantity }))
+                                     itemCount: includedItems.reduce(0) { $0 + $1.quantity }),
+                             replacing: replacesCounted ? Set(alreadyCounted.map(\.id)) : [])
         }
         dismiss()
     }
@@ -219,19 +222,22 @@ struct ReceiptItemRow: View {
                 item.include.toggle()
             } label: {
                 Image(systemName: item.include ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
+                    .font(.title2)
                     .foregroundStyle(item.include ? Color.brand : Color.secondary)
+                    .frame(width: 30, height: 36)
+                    .easyToTap()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .accessibilityLabel(item.include ? "Ne pas garder" : "Garder")
             TextField("Nom de l'article", text: $item.name)
                 .foregroundStyle(item.include ? Color.primary : Color.secondary)
-            Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 1) {
                 Text(Fmt.price(item.price, currency)).monospacedDigit()
                 if item.quantity > 1 {
-                    Text("× \(item.quantity)").font(.caption2).foregroundStyle(.secondary)
+                    Text("× \(item.quantity)").font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .fixedSize()
         }
     }
 }

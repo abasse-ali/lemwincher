@@ -1,33 +1,17 @@
 import SwiftUI
 
-/// « -24 % » sur fond rouge, ou « PROMO » quand le prix habituel n'est pas connu.
-struct DiscountBadge: View {
-    let percent: Int?
-
-    var body: some View {
-        Text(percent.map { "-\($0) %" } ?? "PROMO")
-            .font(.caption.weight(.heavy).monospacedDigit())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Color.red.gradient, in: Capsule())
-            .fixedSize()
-    }
-}
-
 /// Prix promo, et prix habituel barré quand il est connu.
 struct PromoPriceView: View {
     let deal: PromoDeal
-    var large = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(Fmt.price(deal.price, deal.currency))
-                .font((large ? Font.title3 : Font.headline).bold().monospacedDigit())
-                .foregroundStyle(.red)
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(Color.primary)
             if let regular = deal.regularPrice, regular > deal.price + 0.005 {
                 Text(Fmt.price(regular, deal.currency))
-                    .font(.caption.monospacedDigit())
+                    .font(.footnote.monospacedDigit())
                     .strikethrough()
                     .foregroundStyle(.secondary)
             }
@@ -42,27 +26,26 @@ struct PromoCard: View {
     let deal: PromoDeal
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .topLeading) {
-                ProductThumb(url: deal.product.imageURL, size: 86, name: deal.product.name)
-                    .frame(maxWidth: .infinity)
-                DiscountBadge(percent: deal.discountPercent)
+        VStack(alignment: .leading, spacing: 8) {
+            ProductThumb(url: deal.product.imageURL, size: 92, name: deal.product.name)
+                .frame(maxWidth: .infinity)
+            PromoBadge(percent: deal.discountPercent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(deal.product.name)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                PromoPriceView(deal: deal)
+                Text(deal.storeName)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Text(deal.product.name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2, reservesSpace: true)
-                .multilineTextAlignment(.leading)
-            PromoPriceView(deal: deal)
-            Text(Fmt.join(deal.storeName, deal.distance.map { Fmt.distance($0) }))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
         }
-        .padding(12)
-        .frame(width: 158, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(14)
+        .frame(width: 164, alignment: .leading)
+        .background(Look.surface, in: .rect(cornerRadius: Look.corner))
         .accessibilityElement(children: .combine)
     }
 }
@@ -72,36 +55,30 @@ struct PromoRow: View {
     let deal: PromoDeal
     var showStore = true
 
-    private var sourceText: String {
-        Fmt.join(deal.isMine ? "Votre relevé" : "Open Prices", Fmt.day(deal.date))
-    }
-
     var body: some View {
         HStack(spacing: 12) {
             ProductThumb(url: deal.product.imageURL, size: 52, name: deal.product.name)
             VStack(alignment: .leading, spacing: 2) {
                 Text(deal.product.name)
-                    .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
                 let details = Fmt.join(deal.product.brand, deal.product.quantity)
                 if !details.isEmpty {
-                    Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(details).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if showStore {
-                    Label(Fmt.join(deal.storeName, deal.distance.map { Fmt.distance($0) }), systemImage: "mappin.and.ellipse")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Text(sourceText).font(.caption2).foregroundStyle(.tertiary)
+                Text(Fmt.join(showStore ? deal.storeName : nil,
+                              showStore ? deal.distance.map { Fmt.distance($0) } : nil,
+                              Fmt.day(deal.date),
+                              deal.isMine ? "votre relevé" : nil))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 4) {
-                DiscountBadge(percent: deal.discountPercent)
                 PromoPriceView(deal: deal)
+                PromoBadge(percent: deal.discountPercent)
             }
         }
-        .padding(.vertical, 2)
     }
 }
 
@@ -109,7 +86,7 @@ struct PromoRow: View {
 struct PromotionsView: View {
     enum Order: String, CaseIterable, Identifiable {
         case byStore = "Par magasin"
-        case byDiscount = "Meilleures remises"
+        case byDiscount = "Par remise"
         var id: String { rawValue }
     }
 
@@ -117,15 +94,12 @@ struct PromotionsView: View {
     @State private var query = ""
     @State private var order: Order = .byStore
 
+    /// Les promos dont le produit, la marque ou le magasin contient le texte cherché.
     private var deals: [PromoDeal] {
-        let all = model.promoDeals
-        let text = query.trimmed
-        guard !text.isEmpty else { return all }
-        let needle = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr_FR"))
-        return all.filter { deal in
-            [deal.product.name, deal.product.brand ?? "", deal.storeName]
-                .joined(separator: " ")
-                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr_FR"))
+        let needle = SuggestionEngine.normalize(query.trimmed)
+        guard !needle.isEmpty else { return model.promoDeals }
+        return model.promoDeals.filter { deal in
+            SuggestionEngine.normalize([deal.product.name, deal.product.brand ?? "", deal.storeName].joined(separator: " "))
                 .contains(needle)
         }
     }
@@ -150,52 +124,44 @@ struct PromotionsView: View {
     var body: some View {
         let deals = self.deals
         List {
-            Section {
-                Picker("Ordre", selection: $order) {
-                    ForEach(Order.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .clearListRow(top: 0, bottom: 0)
-            }
-
-            if deals.isEmpty {
+            if !deals.isEmpty {
                 Section {
-                    if model.promosLoading {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Recherche des promos…").foregroundStyle(.secondary)
-                        }
-                    } else {
-                        ContentUnavailableView(query.trimmed.isEmpty ? "Aucune promo autour de vous" : "Aucune promo trouvée",
-                                               systemImage: "tag.slash",
-                                               description: Text(query.trimmed.isEmpty
-                                                   ? "Les promos lues sur les sites des enseignes et celles relevées par la communauté ces 14 derniers jours s'affichent ici."
-                                                   : "Essayez un autre produit, une marque ou un magasin."))
+                    Picker("Ordre", selection: $order) {
+                        ForEach(Order.allCases) { Text($0.rawValue).tag($0) }
                     }
+                    .pickerStyle(.segmented)
+                    .clearListRow(top: 0, bottom: 0)
                 }
-            } else if order == .byDiscount {
-                Section {
-                    ForEach(deals) { deal in row(deal, showStore: true) }
-                } header: {
-                    Text("\(deals.count) promos")
-                }
-            } else {
-                ForEach(groups(deals)) { group in
+                if order == .byDiscount {
                     Section {
-                        ForEach(group.deals) { deal in row(deal, showStore: false) }
-                    } header: {
-                        Text(Fmt.join(group.name, group.distance.map { Fmt.distance($0) }))
+                        ForEach(deals) { row($0, showStore: true) }
+                    }
+                } else {
+                    ForEach(groups(deals)) { group in
+                        Section(Fmt.join(group.name, group.distance.map { Fmt.distance($0) })) {
+                            ForEach(group.deals) { row($0, showStore: false) }
+                        }
                     }
                 }
-            }
-
-            Section {
-            } footer: {
-                Text("Promos des 14 derniers jours à moins de \(Int(model.settings.radiusKm)) km : celles lues sur les sites des enseignes (vos rayons suivis, vos relevés) et celles partagées sur Open Prices. Le prix barré vient du site, sinon du dernier prix normal relevé dans le même magasin.")
+                Section {} footer: {
+                    Text("Promos des 14 derniers jours, lues sur les sites que vous suivez ou partagées sur Open Prices.")
+                }
             }
         }
-        .listStyle(.insetGrouped)
+        .overlay {
+            if deals.isEmpty {
+                if model.promosLoading {
+                    ProgressView()
+                } else if query.trimmed.isEmpty {
+                    ContentUnavailableView("Aucune promo en ce moment", systemImage: "tag",
+                                           description: Text("Ouvrez le site d'un magasin et touchez « Lire les prix » : ses promos s'afficheront ici."))
+                } else {
+                    ContentUnavailableView.search(text: query)
+                }
+            }
+        }
         .navigationTitle("Promos")
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Produit, marque ou magasin")
         .refreshable { await model.refreshPromos(force: true) }
         .task { await model.refreshPromos() }
@@ -211,7 +177,7 @@ struct PromotionsView: View {
             } label: {
                 Label("Ma liste", systemImage: "cart.badge.plus")
             }
-            .tint(Color.brand)
+            .tint(Color.brandFill)
         }
         .accessibilityIdentifier("promoRow")
     }

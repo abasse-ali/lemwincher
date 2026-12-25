@@ -109,6 +109,43 @@ final class ListPurchaseTests: XCTestCase {
         XCTAssertEqual(BudgetEngine.rescaled(expense, from: 0, to: 3, name: "Œufs"), expense)
     }
 
+    /// Le ticket du jour prend la place des articles cochés : les courses ne sont comptées qu'une fois.
+    func testAReceiptReplacesWhatWasTicked() throws {
+        let model = AppModel(arguments: ["-uitest"])
+        model.state = PersistedState()
+        model.addToList(.custom(named: "Œufs"))
+        model.addToList(.custom(named: "Lait"))
+        for item in model.state.shoppingList {
+            model.checkListItem(item.id, amount: 2, storeName: nil, store: aldi)
+        }
+        model.addExpense(Expense(amount: 9, date: Date(), storeName: "Aldi", note: "Tapée à la main"))
+
+        let ticked = BudgetEngine.listPurchases(model.state.expenses, on: Date())
+        XCTAssertEqual(ticked.map(\.amount), [2, 2])
+        XCTAssertTrue(BudgetEngine.listPurchases(model.state.expenses, on: Date(timeIntervalSinceNow: -5 * 86_400)).isEmpty)
+        XCTAssertTrue(ticked.allSatisfy { BudgetEngine.matches($0, store: aldi) })
+        XCTAssertFalse(ticked.contains { BudgetEngine.matches($0, store: lidl) })
+
+        model.addExpense(Expense(amount: 4.35, date: Date(), note: "Ticket de caisse"), replacing: Set(ticked.map(\.id)))
+        XCTAssertEqual(model.state.expenses.map(\.amount), [9, 4.35])
+        let item = try XCTUnwrap(model.state.shoppingList.first)
+        XCTAssertTrue(item.checked, "toujours acheté")
+        XCTAssertNil(model.listExpense(for: item))
+        model.uncheckListItem(item.id)
+        XCTAssertEqual(model.state.expenses.map(\.amount), [9, 4.35], "le décocher ne retire pas le ticket")
+    }
+
+    func testAReceiptRecognisesItsStore() {
+        func expense(_ name: String?, id: String? = nil, chain: String? = nil) -> Expense {
+            Expense(amount: 1, date: Date(), storeName: name, storeID: id, chainKey: chain)
+        }
+        XCTAssertTrue(BudgetEngine.matches(expense(nil), store: lidl), "magasin inconnu")
+        XCTAssertTrue(BudgetEngine.matches(expense("Lidl"), store: lidl), "enseigne lue dans le nom")
+        XCTAssertTrue(BudgetEngine.matches(expense("Lidl Blagnac", id: "NODE:99", chain: "lidl"), store: lidl))
+        XCTAssertFalse(BudgetEngine.matches(expense("Marché Victor-Hugo"), store: lidl))
+        XCTAssertFalse(BudgetEngine.matches(expense("Aldi"), store: lidl))
+    }
+
     func testOldListItemsHaveNoExpense() throws {
         let json = #"{"id": "6F9619FF-8B86-D011-B42D-00C04FC964FF", "product": {"code": "custom:lait", "name": "Lait"}, "quantity": 1, "checked": true}"#
         let item = try JSONDecoder().decode(ShoppingItem.self, from: Fixtures.json(json))

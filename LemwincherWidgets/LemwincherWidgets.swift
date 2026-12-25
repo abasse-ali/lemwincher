@@ -28,7 +28,7 @@ struct CookingTimerLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     CountdownText(state: context.state, finished: context.isStale)
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(brand)
                         .padding(.trailing, 4)
                 }
@@ -59,7 +59,7 @@ struct CookingTimerLiveActivity: Widget {
                     .foregroundStyle(brand)
             } compactTrailing: {
                 CountdownText(state: context.state, finished: context.isStale)
-                    .font(.system(.body, design: .rounded).weight(.semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(brand)
                     .frame(maxWidth: 56)
             } minimal: {
@@ -95,7 +95,7 @@ private struct LockScreenTimerView: View {
             Text(context.attributes.emoji)
                 .font(.system(size: 30))
                 .frame(width: 52, height: 52)
-                .background(brand.opacity(0.25), in: Circle())
+                .background(.white.opacity(0.14), in: .rect(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 3) {
                 Text(context.attributes.recipeName)
                     .font(.headline)
@@ -108,7 +108,7 @@ private struct LockScreenTimerView: View {
             }
             Spacer(minLength: 8)
             CountdownText(state: context.state, finished: context.isStale)
-                .font(.system(size: 34, weight: .bold, design: .rounded))
+                .font(.system(size: 34, weight: .semibold))
                 .foregroundStyle(brand)
         }
         .padding(16)

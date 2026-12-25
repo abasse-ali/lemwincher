@@ -31,9 +31,8 @@ struct ValueCompareView: View {
             .filter { model.dietAllows($0.product) }
             .compactMap { suggestion in
                 guard let offer = suggestion.offer else { return nil }
-                let place = offer.isLocal ? offer.storeName : "relevé chez \(offer.storeName)"
                 return ValueItem(id: suggestion.id, product: suggestion.product, price: offer.price,
-                                 currency: offer.currency, place: Fmt.join(place, offer.source, Fmt.day(offer.date)))
+                                 currency: offer.currency, place: offer.place)
             }
     }
 
@@ -42,7 +41,7 @@ struct ValueCompareView: View {
         let available = ValueCompare.availableBases(items)
         let basis = chosenBasis.flatMap { available.contains($0) ? $0 : nil } ?? ValueCompare.defaultBasis(items)
         let results = model.suggestionResults(for: query)
-        let loading = !query.isEmpty && (results.loading || !results.loaded)
+        let loading = !query.isEmpty && results.pricing
 
         List {
             searchSection(loading: loading)
@@ -56,52 +55,62 @@ struct ValueCompareView: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("compareBasis")
+                    .clearListRow(top: 0, bottom: 0)
                 }
+                .listSectionSpacing(14)
             }
 
             if let basis {
                 let ranking = ValueCompare.rank(items, basis: basis)
                 if let summary = ValueCompare.summary(ranking) {
                     Section {
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: "trophy.fill")
-                                .font(.title2)
-                                .foregroundStyle(Color.brand)
-                            Text(summary)
-                                .font(.subheadline)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.vertical, 4)
-                        .accessibilityElement(children: .combine)
+                        AlertRow(symbol: "scalemass.fill", tone: .good, title: "Le plus avantageux", text: summary)
                     }
                 }
-                Section {
+                Section("Classement \(basis.phrase)") {
                     ForEach(Array(ranking.ranked.enumerated()), id: \.element.id) { index, item in
-                        row(item, rank: index + 1, ranking: ranking)
+                        row(item, basis: basis, best: index == 0 && ranking.ranked.count > 1,
+                            extraPercent: ranking.extraPercent(item))
                     }
-                } header: {
-                    Text("Classement \(basis.phrase) (\(ranking.ranked.count))")
-                } footer: {
-                    Text(basisFooter(basis))
                 }
                 if !ranking.suspicious.isEmpty {
-                    suspiciousSection(ranking)
+                    Section {
+                        ForEach(ranking.suspicious) { item in
+                            row(item, basis: basis)
+                        }
+                    } header: {
+                        Text("Prix à vérifier")
+                    } footer: {
+                        Text("Très loin des autres : la contenance ou le prix ont sans doute été mal enregistrés.")
+                    }
                 }
                 if !ranking.others.isEmpty {
-                    othersSection(ranking.others, basis: basis)
+                    othersSection(ranking.others, title: "Contenance inconnue")
                 }
             } else if !items.isEmpty {
-                othersSection(items.sorted { $0.price < $1.price }, basis: nil)
+                othersSection(items.sorted { $0.price < $1.price }, title: "Prix connus")
             }
 
             if items.isEmpty {
-                emptyState(loading: loading)
+                emptyState(loading: loading, unavailable: results.pricesUnavailable)
             }
 
-            manualSection
+            if !model.state.compareEntries.isEmpty {
+                Section {
+                    Button("Effacer les produits notés (\(model.state.compareEntries.count))", role: .destructive) {
+                        withAnimation { model.state.compareEntries.removeAll() }
+                    }
+                }
+            }
         }
         .navigationTitle("Comparer")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Noter un produit", systemImage: "plus") { showEditor = true }
+                    .accessibilityIdentifier("compareAddManual")
+            }
+        }
         .sheet(isPresented: $showEditor, onDismiss: addPendingEntry) {
             ManualCompareEditor(currency: model.settings.currency) { entry in
                 // Ajouté une fois la feuille fermée : la liste ne se met pas à jour pendant l'animation.
@@ -110,7 +119,7 @@ struct ValueCompareView: View {
         }
         .task(id: query) {
             guard !query.isEmpty else { return }
-            await model.loadSuggestions(for: query)
+            await model.loadSuggestions(for: query, pricesOnly: true)
         }
     }
 
@@ -121,7 +130,8 @@ struct ValueCompareView: View {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Quel produit ? (ex. : steak haché)", text: $draft)
+                    .accessibilityHidden(true)
+                TextField("Steak haché, lait, œufs…", text: $draft)
                     .submitLabel(.search)
                     .autocorrectionDisabled()
                     .onSubmit { query = draft.trimmed }
@@ -134,119 +144,74 @@ struct ValueCompareView: View {
                         query = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Color.secondary)
+                            .easyToTap(12)
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Effacer la recherche")
                 }
             }
-        } footer: {
-            Text("Les produits similaires dont le prix est connu (vos relevés, les rayons des sites d'enseignes, Open Prices) sont classés du plus avantageux au moins avantageux.")
         }
+        .listSectionSpacing(14)
     }
 
+    /// Un produit trouvé ouvre sa fiche ; un produit noté à la main se supprime en glissant.
     @ViewBuilder
-    private func row(_ item: ValueItem, rank: Int, ranking: ValueCompare.Ranking) -> some View {
-        let best = rank == 1 && ranking.ranked.count > 1
-        let content = ValueRow(item: item, rank: rank, basis: ranking.basis, best: best,
-                               extraPercent: ranking.extraPercent(item))
+    private func row(_ item: ValueItem, basis: ValueBasis? = nil, best: Bool = false, extraPercent: Int? = nil) -> some View {
+        let content = ValueRow(item: item, basis: basis, best: best, extraPercent: extraPercent)
         if item.isManual {
             content
                 .swipeActions {
-                    Button(role: .destructive) {
-                        remove(item)
-                    } label: {
-                        Label("Supprimer", systemImage: "trash")
-                    }
+                    Button("Supprimer", systemImage: "trash", role: .destructive) { remove(item) }
                 }
         } else {
-            NavigationLink(value: item.product) {
-                content
-            }
+            NavigationLink(value: item.product) { content }
         }
     }
 
-    private func suspiciousSection(_ ranking: ValueCompare.Ranking) -> some View {
-        Section {
-            ForEach(ranking.suspicious) { item in
-                NavigationLink(value: item.product) {
-                    ValueRow(item: item, basis: ranking.basis, flagged: true)
-                }
-            }
-        } header: {
-            Label("Prix à vérifier (\(ranking.suspicious.count))", systemImage: "exclamationmark.triangle")
-        } footer: {
-            Text("Prix \(ranking.basis.phrase) très éloigné des autres : la contenance ou le prix ont sans doute été mal enregistrés (un lot compté comme une seule unité…). Ces produits ne sont pas pris en compte dans le classement.")
-        }
-    }
-
-    private func othersSection(_ others: [ValueItem], basis: ValueBasis?) -> some View {
+    private func othersSection(_ others: [ValueItem], title: String) -> some View {
         Section {
             ForEach(others) { item in
-                if item.isManual {
-                    ValueRow(item: item)
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                remove(item)
-                            } label: {
-                                Label("Supprimer", systemImage: "trash")
-                            }
-                        }
-                } else {
-                    NavigationLink(value: item.product) {
-                        ValueRow(item: item)
-                    }
-                }
+                row(item)
             }
         } header: {
-            Text(basis == nil ? "Prix connus (\(others.count))" : "Contenance inconnue (\(others.count))")
+            Text(title)
         } footer: {
-            Text(basis == nil
-                 ? "Ni le poids ni le nombre de pièces ne sont indiqués : pour comparer, notez-les (« 10 steaks », « 4 x 125 g »)."
-                 : "Ni poids ni nombre de pièces \(basis == .piece ? "" : "comparables ")connus pour ces produits : ils sont classés par prix.")
+            Text("Sans poids ni nombre de pièces, impossible de les comparer : ils sont classés par prix.")
         }
     }
 
     @ViewBuilder
-    private func emptyState(loading: Bool) -> some View {
+    private func emptyState(loading: Bool, unavailable: Bool) -> some View {
         if query.isEmpty {
             ContentUnavailableView {
-                Label("Comparez le rapport quantité/prix", systemImage: "scalemass")
+                Label("Lequel revient le moins cher ?", systemImage: "scalemass")
             } description: {
-                Text("Cherchez un produit (steak haché, lait, œufs…) ou notez ceux que vous voyez en magasin : l'app vous dit lequel revient le moins cher au kilo, au litre ou à la pièce.")
+                Text("10 steaks à 7,99\u{00A0}€ ou 2 steaks à 3,99\u{00A0}€\u{00A0}? Cherchez un produit, ou notez ceux que vous voyez en magasin.")
+            } actions: {
+                Button("Noter un produit") { showEditor = true }
+                    .primaryButton()
             }
-        } else if !loading {
-            Text("Aucun prix connu pour « \(query) ». Notez les produits vus en magasin, ou capturez les prix sur le site d'une enseigne (Ma liste › article › « Prix du jour sur le site »).")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var manualSection: some View {
-        Section {
-            Button {
-                showEditor = true
-            } label: {
-                Label("Noter un produit vu en magasin", systemImage: "square.and.pencil")
-            }
-            .accessibilityIdentifier("compareAddManual")
-            if !model.state.compareEntries.isEmpty {
-                Button(role: .destructive) {
-                    model.state.compareEntries.removeAll()
-                } label: {
-                    Label("Effacer les produits notés (\(model.state.compareEntries.count))", systemImage: "trash")
+            .listRowBackground(Color.clear)
+        } else if !loading && unavailable {
+            ContentUnavailableView {
+                Label("Prix indisponibles", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text("Open Prices ne répond pas.")
+            } actions: {
+                Button("Réessayer") {
+                    Task { await model.loadSuggestions(for: query, pricesOnly: true) }
                 }
+                .secondaryButton()
             }
-        } footer: {
-            Text("Exemple : « 10 steaks hachés surgelés » à 7,99 € et « 2 steaks hachés » à 3,99 € : 0,80 € contre 2,00 € la pièce. Indiquez le poids (« 10 x 100 g ») pour comparer au kilo.")
-        }
-    }
-
-    private func basisFooter(_ basis: ValueBasis) -> String {
-        switch basis {
-        case .kilo: return "Prix ramené au kilo d'après le poids indiqué. Le pourcentage dit combien chaque produit revient plus cher que le premier."
-        case .litre: return "Prix ramené au litre d'après le volume indiqué. Le pourcentage dit combien chaque produit revient plus cher que le premier."
-        case .piece: return "Prix divisé par le nombre de pièces (steaks, œufs, yaourts…). Si le poids est connu, comparez aussi au kilo : les pièces n'ont pas toujours la même taille."
+            .listRowBackground(Color.clear)
+        } else if !loading {
+            ContentUnavailableView {
+                Label("Aucun prix connu", systemImage: "tag.slash")
+            } description: {
+                Text("Notez les « \(query) » vus en magasin avec le bouton +.")
+            }
+            .listRowBackground(Color.clear)
         }
     }
 
@@ -265,81 +230,46 @@ struct ValueCompareView: View {
     }
 }
 
-/// Une ligne du classement : rang, photo, nom, contenance, prix à l'unité et prix payé.
+/// Une ligne du classement : à gauche ce qu'on paie et ce qu'il y a dedans, à droite le seul prix à comparer.
 struct ValueRow: View {
     let item: ValueItem
-    var rank: Int? = nil
     var basis: ValueBasis? = nil
     var best = false
     var extraPercent: Int? = nil
-    /// Prix à l'unité aberrant (section « Prix à vérifier »).
-    var flagged = false
 
     var body: some View {
+        let unit = basis.flatMap { item.unitPrice($0) }
         HStack(spacing: 12) {
-            if let rank {
-                Text("\(rank)")
-                    .font(.caption.bold())
-                    .frame(width: 26, height: 26)
-                    .background(best ? Color.brand : Color(.tertiarySystemFill), in: Circle())
-                    .foregroundStyle(best ? Color.white : Color.primary)
-            }
-            ProductThumb(url: item.product.imageURL, size: 44, name: item.product.name)
+            ProductThumb(url: item.product.imageURL, size: 48, name: item.product.name)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(item.product.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                    if item.isManual {
-                        Image(systemName: "pencil")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("noté à la main")
-                    }
-                }
-                if let details = Fmt.join(item.product.brand, item.pack.text).nilIfBlank {
+                Text(item.product.name).lineLimit(2)
+                let details = Fmt.join(unit == nil ? nil : Fmt.price(item.price, item.currency), item.pack.text, item.product.brand)
+                if !details.isEmpty {
                     Text(details)
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 if let place = item.place {
                     Text(place)
-                        .font(.caption2)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 2) {
-                if let basis, let unit = item.unitPrice(basis) {
-                    Text(ValueCompare.unitPriceText(unit, basis: basis, currency: item.currency))
-                        .font(.subheadline.bold().monospacedDigit())
-                        .foregroundStyle(best ? Color.brand : Color.primary)
-                    Text(Fmt.price(item.price, item.currency))
-                        .font(.caption.monospacedDigit())
+                Text(Fmt.price(unit ?? item.price, item.currency))
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(best ? Color.brand : Color.primary)
+                if let basis, unit != nil {
+                    Text(Fmt.join(basis.each, extraPercent.flatMap { $0 > 0 ? "+\($0) %" : nil }))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                } else {
-                    Text(Fmt.price(item.price, item.currency))
-                        .font(.subheadline.bold().monospacedDigit())
-                }
-                if flagged {
-                    Text("À vérifier")
-                        .font(.caption2.bold())
-                        .foregroundStyle(Color.orange)
-                } else if best {
-                    Text("Le plus avantageux")
-                        .font(.caption2.bold())
-                        .foregroundStyle(Color.brand)
-                } else if let extraPercent, extraPercent > 0 {
-                    Text("+\(extraPercent) %")
-                        .font(.caption2.bold())
-                        .foregroundStyle(Color.orange)
                 }
             }
             .fixedSize()
         }
-        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 }
@@ -369,23 +299,21 @@ struct ManualCompareEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Produit (ex. : 10 steaks hachés surgelés)", text: $name)
+                    TextField("Produit : 10 steaks hachés", text: $name)
                         .accessibilityIdentifier("compareName")
-                    TextField("Poids ou nombre (facultatif : 10 x 100 g)", text: $quantity)
+                    TextField("Contenance (facultatif) : 10 x 100 g", text: $quantity)
                         .accessibilityIdentifier("compareQuantity")
-                    TextField("Prix (ex. : 7,99)", text: $priceText)
+                    TextField("Prix : 7,99", text: $priceText)
                         .keyboardType(.decimalPad)
                         .accessibilityIdentifier("comparePrice")
                     TextField("Magasin (facultatif)", text: $storeName)
-                } footer: {
-                    Text("Le nombre de pièces (« 10 steaks », « x12 », « lot de 4 ») et le poids (« 1 kg », « 4 x 125 g ») sont lus dans le nom ou dans la contenance.")
                 }
 
                 Section("Ce que l'app a compris") {
                     if let text = pack.text {
-                        Label(text, systemImage: "shippingbox")
+                        LabeledContent("Contenance", value: text)
                     } else {
-                        Text("Ni poids ni nombre de pièces : indiquez-les pour pouvoir comparer.")
+                        Text("Indiquez le poids ou le nombre de pièces pour pouvoir comparer.")
                             .foregroundStyle(.secondary)
                     }
                     if let price {

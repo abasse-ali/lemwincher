@@ -161,17 +161,12 @@ struct MyRecipeEditor: View {
                 showImport = true
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "doc.on.clipboard")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Color.brand.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    IconTile(systemImage: "doc.on.clipboard")
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Coller une recette").font(.headline).foregroundStyle(.primary)
-                        Text("Copiée d'un site, d'une note ou d'un message : l'app remplit les ingrédients et les étapes.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Coller une recette").foregroundStyle(Color.primary)
+                        Text("Copiée d'un site ou d'un message")
+                            .font(.footnote)
+                            .foregroundStyle(Color.secondary)
                     }
                 }
             }
@@ -182,14 +177,14 @@ struct MyRecipeEditor: View {
     private var headerSection: some View {
         Section {
             HStack(spacing: 14) {
-                RecipeEmojiBadge(emoji: emoji.trimmed.nilIfBlank ?? "🍽️", course: course, size: 64)
+                RecipeEmojiBadge(emoji: emoji.trimmed.nilIfBlank ?? "🍽️", size: 68)
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("Nom de la recette", text: $name, axis: .vertical)
                         .font(.title3.bold())
                         .lineLimit(1...3)
                         .focused($focus, equals: .name)
                         .accessibilityIdentifier("myRecipeName")
-                    TextField("Une phrase pour donner envie (facultatif)", text: $summary, axis: .vertical)
+                    TextField("Une phrase (facultatif)", text: $summary, axis: .vertical)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1...3)
@@ -206,17 +201,19 @@ struct MyRecipeEditor: View {
                             Text(item)
                                 .font(.title2)
                                 .frame(width: 44, height: 44)
-                                .background(emoji == item ? Color.brand.opacity(0.25) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(emoji == item ? Look.fill : Color.clear, in: .rect(cornerRadius: 12))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(emoji == item ? Color.brand : Color.clear, lineWidth: 2)
+                                }
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Image \(item)")
+                        .accessibilityAddTraits(emoji == item ? .isSelected : [])
                     }
                 }
             }
             .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
-        } footer: {
-            Text("Touchez une image pour votre recette.")
         }
     }
 
@@ -229,25 +226,16 @@ struct MyRecipeEditor: View {
             }
             .pickerStyle(.segmented)
             Stepper(value: $minutes, in: 5...600, step: 5) {
-                Label("Durée : \(RecipeFormat.duration(minutes))", systemImage: "clock")
+                Label(RecipeFormat.duration(minutes), systemImage: "clock")
             }
             Stepper(value: $servings, in: 1...12) {
                 Label("Pour \(servings) personne\(servings > 1 ? "s" : "")", systemImage: "person.2")
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        ForEach(RecipeTag.allCases, id: \.self) { tag in
-                            GlassChip(title: tag.label, selected: tags.contains(tag)) {
-                                if tags.contains(tag) { tags.remove(tag) } else { tags.insert(tag) }
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
+            ForEach(RecipeTag.allCases, id: \.self) { tag in
+                Toggle(tag.label, isOn: Binding(get: { tags.contains(tag) },
+                                                set: { if $0 { tags.insert(tag) } else { tags.remove(tag) } }))
+                    .tint(Color.brandFill)
             }
-        } footer: {
-            Text("Les quantités sont écrites pour \(servings) personne\(servings > 1 ? "s" : "") : l'app les recalcule pour 1, 2, 4 ou 6.")
         }
     }
 
@@ -263,19 +251,13 @@ struct MyRecipeEditor: View {
                 ingredients.append(draft)
                 focus = .ingredient(draft.id)
             } label: {
-                Label("Ajouter un ingrédient", systemImage: "plus.circle.fill")
+                Label("Ajouter un ingrédient", systemImage: "plus")
             }
             .accessibilityIdentifier("addIngredient")
         } header: {
-            HStack {
-                Text("Ingrédients (\(ingredients.filter { !$0.name.trimmed.isEmpty }.count))")
-                Spacer()
-                EditButton()
-                    .font(.caption.weight(.semibold))
-                    .textCase(nil)
-            }
+            sectionHeader("Ingrédients", canReorder: ingredients.count > 1)
         } footer: {
-            Text("« Placard » : déjà à la maison (sel, huile…), pas ajouté à la liste de courses. Sans quantité : « à votre goût ». Glissez une ligne vers la gauche pour la supprimer ; « Modifier » pour changer l'ordre.")
+            Text("« Placard » : déjà à la maison, jamais ajouté à la liste de courses.")
         }
     }
 
@@ -283,12 +265,8 @@ struct MyRecipeEditor: View {
         Section {
             ForEach($steps) { $step in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("\((steps.firstIndex { $0.id == step.id } ?? 0) + 1)")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Color.brand)
-                        .frame(width: 26, height: 26)
-                        .background(Color.brand.opacity(0.14), in: Circle())
-                    TextField("Décrivez l'étape (ex. : faites cuire 20 min)", text: $step.text, axis: .vertical)
+                    RankDisc(rank: (steps.firstIndex { $0.id == step.id } ?? 0) + 1)
+                    TextField("Ex. : faites cuire 20 min", text: $step.text, axis: .vertical)
                         .lineLimit(2...8)
                         .focused($focus, equals: .step(step.id))
                         .accessibilityIdentifier("stepText")
@@ -302,19 +280,26 @@ struct MyRecipeEditor: View {
                 steps.append(draft)
                 focus = .step(draft.id)
             } label: {
-                Label("Ajouter une étape", systemImage: "plus.circle.fill")
+                Label("Ajouter une étape", systemImage: "plus")
             }
             .accessibilityIdentifier("addStep")
         } header: {
-            HStack {
-                Text("Étapes (\(steps.filter { !$0.text.trimmed.isEmpty }.count))")
-                Spacer()
+            sectionHeader("Étapes", canReorder: steps.count > 1)
+        } footer: {
+            Text("Écrivez les durées (« 20 min ») : un minuteur sera proposé à cette étape.")
+        }
+    }
+
+    /// Titre d'une partie, avec « Modifier » pour changer l'ordre des lignes.
+    private func sectionHeader(_ title: String, canReorder: Bool) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            if canReorder {
                 EditButton()
-                    .font(.caption.weight(.semibold))
+                    .font(.subheadline)
                     .textCase(nil)
             }
-        } footer: {
-            Text("Écrivez les durées (« cuire 20 min ») : en mode cuisine, un minuteur vous sera proposé à cette étape.")
         }
     }
 
@@ -360,7 +345,7 @@ private struct IngredientEditorRow: View {
                     .multilineTextAlignment(.center)
                     .frame(width: 64)
                     .padding(.vertical, 6)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Look.fill, in: .rect(cornerRadius: 10))
                     .accessibilityLabel("Quantité")
                 Picker("Unité", selection: $item.unit) {
                     ForEach(MyIngredient.units, id: \.self) { unit in
@@ -398,13 +383,13 @@ private struct RecipeImportSheet: View {
                     PasteButton(payloadType: String.self) { strings in
                         text = strings.joined(separator: "\n")
                     }
-                    .tint(Color.brand)
+                    .tint(Color.brandFill)
                     TextEditor(text: $text)
                         .font(.callout)
                         .frame(minHeight: 220)
                         .accessibilityIdentifier("importRecipeTextField")
                 } footer: {
-                    Text("Collez le texte d'une recette. Les lignes « 200 g de farine » ou « 2 œufs » deviennent des ingrédients ; les phrases (« 1. Préchauffez le four… ») deviennent des étapes.")
+                    Text("« 200 g de farine » devient un ingrédient, « 1. Préchauffez le four… » une étape.")
                 }
                 if !text.trimmed.isEmpty {
                     Section("Ce que l'app a compris") {

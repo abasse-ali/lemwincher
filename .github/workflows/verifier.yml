@@ -1,0 +1,26 @@
+name: Vérifier le code
+
+# Compilation à blanc de l'app, de l'extension et des tests (quelques minutes), sur les branches type/… :
+# pour corriger les erreurs avant de publier.
+on:
+  push:
+    branches: ["type/**"]
+
+concurrency:
+  group: verifier-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  types:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérifier les types
+        run: bash .github/scripts/verifier.sh

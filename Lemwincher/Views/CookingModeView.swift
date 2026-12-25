@@ -12,20 +12,15 @@ struct CookingModeView: View {
     @State private var page = 0
     @State private var checked: Set<String> = []
     @StateObject private var reader = StepReader()
-    @State private var now = Date()
 
-    private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private var lastPage: Int { recipe.steps.count + 1 }
     private var scale: Double { recipe.scale(for: people) }
-    private var timers: CookingTimers { CookingTimers.shared }
-    private var finishedTimers: Int { timers.items.filter { $0.isFinished(at: now) }.count }
 
     var body: some View {
-        @Bindable var bindable = model
         VStack(spacing: 0) {
             header
             TabView(selection: $page) {
-                preparation(readAloud: $bindable.state.settings.readStepsAloud)
+                preparation
                     .tag(0)
                 ForEach(Array(recipe.steps.enumerated()), id: \.offset) { index, step in
                     stepPage(index: index, step: step)
@@ -35,10 +30,10 @@ struct CookingModeView: View {
                     .tag(lastPage)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            timersBar
+            if !CookingTimers.shared.items.isEmpty { CookingTimersBar() }
             controls
         }
-        .background(Color(.systemBackground))
+        .background(Look.ground)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -50,12 +45,7 @@ struct CookingModeView: View {
                 reader.read(spoken(newPage - 1))
             }
         }
-        .onReceive(tick) { date in
-            now = date
-            timers.cleanUp(now: date)
-        }
         .sensoryFeedback(.selection, trigger: page)
-        .sensoryFeedback(.success, trigger: finishedTimers)
     }
 
     // MARK: En-tête
@@ -67,31 +57,33 @@ struct CookingModeView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             HStack(spacing: 12) {
-                CircleIconButton(symbol: "xmark", label: "Fermer le mode cuisine") { dismiss() }
+                Button("Fermer le mode cuisine", systemImage: "xmark") { dismiss() }
+                    .roundGlass()
                 Spacer(minLength: 0)
                 VStack(spacing: 2) {
                     Text(recipe.name)
                         .font(.headline)
                         .lineLimit(1)
                     Text(pageTitle)
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
                 }
                 Spacer(minLength: 0)
-                CircleIconButton(symbol: reader.speaking ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                                 label: reader.speaking ? "Arrêter la lecture" : "Lire l'étape à voix haute") {
+                Button(reader.speaking ? "Arrêter la lecture" : "Lire l'étape à voix haute",
+                       systemImage: reader.speaking ? "speaker.slash" : "speaker.wave.2") {
                     if reader.speaking {
                         reader.stop()
                     } else if page >= 1 && page <= recipe.steps.count {
                         reader.read(spoken(page - 1))
                     }
                 }
+                .roundGlass()
                 .disabled(page == 0 || page == lastPage)
             }
-            ProgressView(value: Double(page), total: Double(lastPage))
-                .tint(Color.brand)
+            Track(value: Double(page) / Double(lastPage), height: 4)
                 .animation(.snappy, value: page)
         }
         .padding(.horizontal, 16)
@@ -101,218 +93,155 @@ struct CookingModeView: View {
 
     // MARK: Pages
 
-    private func preparation(readAloud: Binding<Bool>) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+    private var preparation: some View {
+        @Bindable var bindable = model
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 14) {
-                    RecipeEmojiBadge(emoji: recipe.emoji, course: recipe.course, size: 72)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Avant de commencer")
+                    Text(recipe.emoji)
+                        .font(.system(size: 52))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sortez tout")
                             .font(.title2.bold())
                         Text("Pour \(people) personne\(people > 1 ? "s" : "") · \(RecipeFormat.duration(recipe.minutes))")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                 }
-                Text("Sortez tout ce qu'il faut. Touchez un ingrédient pour le cocher.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
                 VStack(spacing: 0) {
                     ForEach(recipe.ingredients) { ingredient in
-                        let done = checked.contains(ingredient.id)
-                        Button {
-                            withAnimation(.snappy) {
-                                if done { checked.remove(ingredient.id) } else { checked.insert(ingredient.id) }
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3)
-                                    .foregroundStyle(done ? Color.brand : Color.secondary)
-                                Text(ingredient.name)
-                                    .strikethrough(done)
-                                    .foregroundStyle(done ? Color.secondary : Color.primary)
-                                Spacer(minLength: 8)
-                                Text(ingredient.amount(scale: scale))
-                                    .font(.body.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if ingredient.id != recipe.ingredients.last?.id {
-                            Divider()
-                        }
+                        checkRow(ingredient)
+                        if ingredient.id != recipe.ingredients.last?.id { Divider() }
                     }
                 }
-                .padding(.horizontal, 14)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                Toggle(isOn: readAloud) {
-                    Label("Lire chaque étape à voix haute", systemImage: "speaker.wave.2")
-                }
-                .tint(Color.brand)
-                Label("L'écran reste allumé pendant que vous cuisinez.", systemImage: "sun.max")
+                .padding(.vertical, 4)
+                .card(padding: 0)
+                Toggle("Lire chaque étape à voix haute", isOn: $bindable.state.settings.readStepsAloud)
+                    .tint(Color.brandFill)
+                    .card(padding: 14)
+                Text("L'écran reste allumé pendant que vous cuisinez.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            .padding(20)
+            .padding(16)
         }
+    }
+
+    private func checkRow(_ ingredient: RecipeIngredient) -> some View {
+        let done = checked.contains(ingredient.id)
+        return Button {
+            withAnimation(.snappy) {
+                if done { checked.remove(ingredient.id) } else { checked.insert(ingredient.id) }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(done ? Color.brand : Color.secondary)
+                Text(ingredient.name)
+                    .foregroundStyle(done ? Color.secondary : Color.primary)
+                Spacer(minLength: 8)
+                Text(ingredient.amount(scale: scale))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(done ? .isSelected : [])
     }
 
     private func stepPage(index: Int, step: String) -> some View {
         let used = RecipeEngine.ingredients(of: step, in: recipe)
         let stepTimers = RecipeEngine.timers(in: step)
         return ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("Étape \(index + 1)")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Color.brand)
-                    .textCase(.uppercase)
+            VStack(alignment: .leading, spacing: 24) {
                 Text(step)
                     .font(.title.weight(.semibold))
-                    .fontDesign(.rounded)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("cookingStepText")
                 if !used.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Pour cette étape")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        FlowLayout(spacing: 8) {
-                            ForEach(used) { ingredient in
-                                let amount = ingredient.amount(scale: scale)
-                                Text(amount.isEmpty ? ingredient.name : "\(amount) · \(ingredient.name)")
-                                    .font(.subheadline.weight(.medium))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(Color.brand.opacity(0.12), in: Capsule())
-                            }
+                    FlowLayout(spacing: 8) {
+                        ForEach(used) { ingredient in
+                            let amount = ingredient.amount(scale: scale)
+                            Text(amount.isEmpty ? ingredient.name : "\(amount) · \(ingredient.name)")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Look.surface, in: .capsule)
                         }
                     }
                 }
                 ForEach(stepTimers) { timer in
                     Button {
-                        timers.start(seconds: timer.seconds,
-                                     label: "Étape \(index + 1) · \(timer.label)",
-                                     recipeName: recipe.name,
-                                     emoji: recipe.emoji,
-                                     alerts: !model.isUITest)
+                        CookingTimers.shared.start(seconds: timer.seconds,
+                                                   label: "Étape \(index + 1) · \(timer.label)",
+                                                   recipeName: recipe.name,
+                                                   emoji: recipe.emoji,
+                                                   alerts: !model.isUITest)
                     } label: {
-                        Label("Lancer un minuteur de \(timer.label)", systemImage: "timer")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 50)
+                        WideLabel(title: "Minuteur de \(timer.label)", systemImage: "timer")
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(.orange)
+                    .secondaryButton()
                     .accessibilityIdentifier("startTimer")
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(24)
         }
     }
 
     private var finish: some View {
-        VStack(spacing: 18) {
-            Spacer()
-            Text("🎉").font(.system(size: 84))
+        VStack(spacing: 12) {
+            Text(recipe.emoji)
+                .font(.system(size: 96))
+                .accessibilityHidden(true)
             Text("Bon appétit !")
                 .font(.largeTitle.bold())
             Text(recipe.name)
-                .font(.title3)
+                .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             if !recipe.id.hasPrefix("compose:") {
                 let favorite = model.isFavorite(recipe: recipe.id)
-                Button {
+                Button(favorite ? "Dans vos favoris" : "Ajouter aux favoris",
+                       systemImage: favorite ? "star.fill" : "star") {
                     model.toggleFavorite(recipe: recipe.id)
-                } label: {
-                    Label(favorite ? "Dans vos favoris" : "Ajouter aux favoris", systemImage: favorite ? "star.fill" : "star")
                 }
-                .buttonStyle(.glass)
-                .tint(favorite ? .yellow : Color.brand)
+                .secondaryButton()
+                .padding(.top, 12)
             }
-            Spacer()
         }
         .padding(24)
     }
 
-    // MARK: Minuteurs et commandes
-
-    @ViewBuilder
-    private var timersBar: some View {
-        let items = timers.items
-        if !items.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(items) { item in
-                        let finished = item.isFinished(at: now)
-                        HStack(spacing: 8) {
-                            Image(systemName: finished ? "bell.fill" : "timer")
-                                .symbolEffect(.pulse, isActive: finished)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(finished ? "Prêt !" : CookingTimers.clock(item.remaining(at: now)))
-                                    .font(.headline.monospacedDigit())
-                                Text(item.label)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                            }
-                            Button {
-                                timers.cancel(item.id)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Arrêter ce minuteur")
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(finished ? Color.green : Color.orange)
-                        .background((finished ? Color.green : Color.orange).opacity(0.15), in: Capsule())
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-            .padding(.vertical, 6)
-            .accessibilityIdentifier("cookingTimers")
-        }
-    }
+    // MARK: Commandes
 
     private var nextTitle: String {
         if page == 0 { return "C'est parti" }
         if page < recipe.steps.count { return "Étape suivante" }
-        if page == recipe.steps.count { return "Terminer la recette" }
+        if page == recipe.steps.count { return "Terminer" }
         return "Fermer"
     }
 
     private var controls: some View {
         HStack(spacing: 12) {
-            Button {
-                page = max(page - 1, 0)
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.title3.bold())
-                    .frame(width: 56, height: 56)
-            }
-            .buttonStyle(.glass)
-            .disabled(page == 0)
-            .accessibilityLabel("Étape précédente")
-
+            Button("Étape précédente", systemImage: "chevron.left") { page = max(page - 1, 0) }
+                .roundGlass(size: 32)
+                .disabled(page == 0)
             Button {
                 if page < lastPage { page += 1 } else { dismiss() }
             } label: {
-                Text(nextTitle)
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 56)
+                WideLabel(title: nextTitle)
             }
-            .buttonStyle(.glassProminent)
-            .tint(Color.brand)
+            .primaryButton()
             .accessibilityIdentifier("cookingNext")
         }
         .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-        .background(.bar)
+        .padding(.vertical, 12)
     }
 
     private func spoken(_ index: Int) -> String {
@@ -320,21 +249,70 @@ struct CookingModeView: View {
     }
 }
 
-/// Bouton rond (fermer, lire à voix haute).
-struct CircleIconButton: View {
-    let symbol: String
-    let label: String
-    let action: () -> Void
+/// Les minuteurs en cours, au-dessus des commandes. Seule cette barre est redessinée à chaque seconde.
+private struct CookingTimersBar: View {
+    @State private var now = Date()
+    private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    private var timers: CookingTimers { CookingTimers.shared }
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.headline)
-                .frame(width: 40, height: 40)
-                .background(Color(.tertiarySystemFill), in: Circle())
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(timers.items) { item in chip(item) }
+            }
+            .padding(.horizontal, 16)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .padding(.vertical, 6)
+        .accessibilityIdentifier("cookingTimers")
+        .onReceive(tick) { date in
+            now = date
+            timers.cleanUp(now: date)
+        }
+        .sensoryFeedback(.success, trigger: timers.items.filter { $0.isFinished(at: now) }.count)
+    }
+
+    private func chip(_ item: CookingTimers.Item) -> some View {
+        let finished = item.isFinished(at: now)
+        return HStack(spacing: 10) {
+            Image(systemName: finished ? "bell.fill" : "timer")
+                .symbolEffect(.pulse, isActive: finished)
+                .foregroundStyle(finished ? Color.white : Color.brand)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(finished ? "Prêt !" : CookingTimers.clock(item.remaining(at: now)))
+                    .font(.headline.monospacedDigit())
+                Text(item.label)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .opacity(0.8)
+            }
+            CrossButton(title: "Arrêter ce minuteur") { timers.cancel(item.id) }
+                .opacity(0.7)
+        }
+        .foregroundStyle(finished ? Color.white : Color.primary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(finished ? Color.brandFill : Look.surface, in: .capsule)
+    }
+}
+
+private extension View {
+    /// Bouton rond en verre, avec seulement son icône.
+    func roundGlass(size: CGFloat = 24) -> some View {
+        labelStyle(RoundIconStyle(size: size))
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+    }
+}
+
+private struct RoundIconStyle: LabelStyle {
+    let size: CGFloat
+
+    /// Le titre n'est pas affiché, mais VoiceOver le lit.
+    func makeBody(configuration: Configuration) -> some View {
+        Label(configuration)
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
+            .frame(width: size, height: size)
     }
 }
 

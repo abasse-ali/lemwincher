@@ -128,9 +128,11 @@ struct BasketLine: Identifiable, Hashable {
     let item: ShoppingItem
     let price: Double
     let currency: String
+    /// Vrai prix, mais relevé dans un autre magasin de la même enseigne.
     let isEstimate: Bool
     let storeKey: String
     let storeName: String
+    var chainName: String? = nil
 
     var id: String { item.id.uuidString + "|" + storeKey }
     var subtotal: Double { price * Double(item.quantity) }
@@ -177,6 +179,27 @@ struct BasketResult {
 
     var bestSplitTotal: Double { bestSplit.reduce(0) { $0 + $1.subtotal } }
     var bestSplitStoreCount: Int { Set(bestSplit.map(\.storeKey)).count }
+
+    /// La même combinaison, magasin par magasin, du plus gros montant au plus petit.
+    var splitStops: [StoreBasket] {
+        Dictionary(grouping: bestSplit, by: \.storeKey)
+            .map { key, lines in StoreBasket(storeKey: key, storeName: lines[0].storeName, store: nil, lines: lines) }
+            .sorted { $0.total == $1.total ? $0.storeKey < $1.storeKey : $0.total > $1.total }
+    }
+
+    /// Ce qu'on gagne à combiner plutôt que de tout prendre dans le meilleur magasin ;
+    /// nil s'il n'a pas tous ces articles, ou si on n'y gagne rien.
+    var splitSaving: Double? {
+        guard let best = stores.first else { return nil }
+        let prices = Dictionary(best.lines.map { ($0.item.id, $0.subtotal) }, uniquingKeysWith: { first, _ in first })
+        var total = 0.0
+        for line in bestSplit {
+            guard let price = prices[line.item.id] else { return nil }
+            total += price
+        }
+        let saving = total - bestSplitTotal
+        return saving > 0.004 ? saving : nil
+    }
 
     /// Prix d'un article qu'on vient de cocher (acheté), pour l'ajouter aux dépenses :
     /// 1. dans le magasin où l'on se trouve (s'il a un prix ; sinon prix à demander pour ce magasin) ;
@@ -273,6 +296,14 @@ struct PriceChange: Identifiable, Hashable {
 // MARK: - Calculs
 
 enum PriceEngine {
+    /// Le prix le plus bas relevé chaque mois, du plus ancien au plus récent : de vrais prix, pas une moyenne.
+    static func monthlyLowest(_ observations: [PriceObservation], calendar: Calendar = .current) -> [PriceObservation] {
+        Dictionary(grouping: observations) { calendar.dateComponents([.year, .month], from: $0.date) }
+            .values
+            .compactMap { month in month.min { $0.price < $1.price } }
+            .sorted { $0.date < $1.date }
+    }
+
     /// Produits relevés au moins deux fois (jours différents) dans le même magasin,
     /// des plus fortes variations aux plus faibles. Les prix promo sont ignorés.
     static func priceChanges(_ prices: [MyPrice]) -> [PriceChange] {
@@ -308,7 +339,7 @@ enum PriceEngine {
                 id: "op-\(p.id)",
                 productCode: code,
                 productName: name,
-                brand: p.product?.brands?.nilIfBlank,
+                brand: Product.mainBrand(p.product?.brands),
                 quantity: p.product?.quantity?.nilIfBlank,
                 imageURL: p.product?.imageUrl,
                 unitQuantity: p.product?.productQuantity,
@@ -431,7 +462,8 @@ enum PriceEngine {
                 } else if let chain, let estimate = estimatesByCode[code]?.first(where: { $0.key == chain }) {
                     // Vrai prix relevé dans un autre magasin de la même enseigne.
                     basket.lines.append(BasketLine(item: item, price: estimate.displayPrice, currency: estimate.currency,
-                                                   isEstimate: true, storeKey: store.id, storeName: store.name))
+                                                   isEstimate: true, storeKey: store.id, storeName: store.name,
+                                                   chainName: estimate.name))
                 } else {
                     basket.missing.append(item)
                 }

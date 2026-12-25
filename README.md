@@ -1,88 +1,95 @@
-# Lemwincher — le moins cher autour de chez moi
+# Lemwincher
 
-Application iPhone (SwiftUI, iOS 17+) qui compare les prix des supermarchés autour de chez vous.
+Le moins cher, près de chez vous : une app iPhone (iOS 26+) qui compare les prix des supermarchés et des carburants autour de vous, chiffre la liste de courses magasin par magasin et tient le budget du mois.
 
-## Fonctions
-
-| Onglet | Ce qu'on y trouve |
+| Onglet | Ce qu'on y fait |
 |---|---|
-| **Autour de moi** | Carte + liste des supermarchés proches (filtre Supermarchés / Tous les commerces, **« Ouverts maintenant »**). **Carburant le moins cher** autour de vous (prix officiels). **Classement des enseignes présentes autour de vous** (ex. E.Leclerc −13 %, Carrefour City +14 % par rapport à la moyenne). Vos magasins favoris en tête. Fiche magasin : **horaires de la semaine**, itinéraire, téléphone, site, enseigne, prix connus, étoile « mes magasins ». |
-| **Carburants** | Prix officiels de toutes les stations du rayon (Gazole, SP95-E10, SP95, SP98, E85, GPL) : carte avec les prix, classement du moins cher au plus cher (ou par distance), **économie sur un plein de 50 L**, ruptures, services, automate 24 h/24. |
-| **Produits** | **Catalogue de tous les produits vendus en France** (Open Food Facts, des centaines de milliers) : **21 rayons** (produits laitiers, viandes, boissons, surgelés…) avec photo, marque, contenance et Nutri-Score, défilement infini, recherche dans le rayon, onglets « avec prix relevés » et « moins chers au kilo ». La recherche couvre aussi tout le catalogue. Puis, pour chaque produit : recherche par nom ou **scan du code-barres** → prix relevés dans chaque magasin proche, **estimation par enseigne**, **graphique d'évolution du prix sur 12 mois**, **produits similaires moins chers au kilo / au litre**, **Nutri-Score, NOVA, Éco-Score, allergènes et labels**, partage du comparatif. **Prix suivis** (cloche) : prix cible et **notification en cas de baisse**. **Rappels de produits** du département (RappelConso), avec alerte si un produit de votre liste est concerné. |
-| **Ma liste** | **Ajout rapide** (nom ou code-barres). **Chaque article se déplie** : sous « Œufs », les vrais produits (« 10 œufs frais 1,94 € », « 6 œufs Label Rouge Loué 2,68 € »…) du moins cher au plus cher, avec le prix relevé autour de vous ou le prix habituel de l'enseigne et le prix au kilo ; on en choisit un et c'est son prix qui sert à comparer. Puis → **où faire ses courses** : total du panier par magasin avec les vrais prix, complétés par l'estimation de l'enseigne. Filtre « seulement mes magasins », meilleure combinaison de magasins, partage de la liste, **alerte rappel produit**. |
-| **Budget** | **Budget courses mensuel (100 € par défaut)** : jauge dépensé / restant, **montant par jour** jusqu'à la fin du mois, prévision au rythme actuel, **alertes à 80 % et 100 %**, courbe du mois vs rythme idéal, répartition par magasin et par catégorie, historique des mois précédents, **conseil d'économie** (« chez E.Leclerc vous auriez économisé ≈ 8 € »). Dépenses saisies à la main, depuis **« J'ai fait mes courses »** (liste de courses) ou **le ticket de caisse en photo**. Jour de départ réglable (ex. jour de paie). La liste de courses indique si le panier rentre dans le budget restant. |
-| **Mes prix** (dans Budget) | Relevé express en magasin : **magasin détecté automatiquement**, scan, **prix lu sur la photo de l'étiquette**, « Enregistrer et relever le suivant ». **Ticket de caisse en photo** → tous les prix ajoutés d'un coup. **Statistiques** et **évolution de vos prix** (hausses / baisses), **export CSV**. Option : partager sur Open Prices. |
-| **Réglages** | Rayon, domicile, magasins favoris, compte Open Prices, devise, carburant préféré, **sauvegarde / restauration** (fichier JSON), présentation. |
+| **Autour de moi** | La carte des magasins, l'enseigne et le carburant les moins chers, les promos, le classement des enseignes, les horaires (« Ouverts maintenant »). |
+| **Produits** | Scanner un produit pour voir son prix dans chaque magasin, parcourir les rayons, comparer au kilo ou à la pièce, suivre un prix, vérifier les rappels de produits. |
+| **Recettes** | Des idées avec ce qu'il y a dans la liste, un plat à composer, le menu de la semaine et ses courses, ses propres recettes, un mode cuisine pas à pas avec des minuteurs. |
+| **Ma liste** | Ce qu'il reste à acheter et à quel prix, le magasin le moins cher pour tout le panier, la meilleure combinaison de magasins. Un article coché devient une dépense. |
+| **Budget** | Ce qu'il reste ce mois-ci et par jour, les dépenses, le ticket de caisse lu en photo, les prix qu'on a relevés soi-même. |
 
-Et aussi : **Siri** (« Ajoute à ma liste Lemwincher », « Combien il me reste Lemwincher », « Ouvre ma liste Lemwincher »), présentation au premier lancement, liste de magasins gardée en cache quand OpenStreetMap est saturé.
+Avec Siri : « Ajoute à ma liste Lemwincher », « Combien il me reste Lemwincher ».
 
-### D'où viennent les données ? (gratuit, sans clé d'API)
+## Installer l'app sur l'iPhone (gratuit)
 
-- **Prix** : [Open Prices](https://prices.openfoodfacts.org) (Open Food Facts), base collaborative de prix relevés sur étiquettes et tickets.
-  - Près de chez vous : les derniers prix relevés dans chaque magasin.
-  - **Uniquement de vrais prix relevés**, toujours avec le magasin et la date. Quand personne n'a relevé un produit près de chez vous : le dernier prix relevé (hors promo) dans le magasin de la même enseigne le plus proche, indiqué « relevé chez … ». Les médianes ne servent qu'au classement des enseignes.
-  - **Classement des enseignes** : indice calculé sur ~40 produits de grandes marques vendus partout (Nutella, Barilla, St Michel…). Recalculé tous les 3 jours.
-- **Magasins et horaires** : OpenStreetMap (Overpass), dernière liste gardée en cache, Plans d'Apple en secours.
-- **Fiches produits** (nom, photo, contenance, catégories, Nutri-Score…) : Open Food Facts.
-- **Carburants** : flux instantané officiel prix-carburants.gouv.fr (data.economie.gouv.fr), noms des stations via OpenStreetMap.
-- **Rappels de produits** : RappelConso (data.economie.gouv.fr), recherche par code-barres et par département.
-- **Lecture des étiquettes et tickets** : Vision, sur l'iPhone (aucune photo envoyée, sauf partage volontaire sur Open Prices).
+Avec un identifiant Apple gratuit, iOS bloque une app au bout de 7 jours (« n'est plus disponible ») si elle n'est pas renouvelée. Deux façons de l'installer et de la renouveler :
 
-> **Toulouse** : Open Prices y compte encore peu de relevés (≈ 370 prix et 38 magasins dans un rayon de 15 km, novembre 2026). C'est pourquoi l'app montre aussi les prix relevés dans les autres magasins de chaque enseigne, ainsi que vos propres relevés, et vous permet de partager les vôtres pour enrichir la base.
+| | Avec AltStore | Avec Sideloadly |
+|---|---|---|
+| Il faut | iOS 27, un compte App Store de l'Union européenne | un PC Windows ou un Mac, un câble |
+| Renouveler | sur l'iPhone, en Wi-Fi | le PC allumé, l'iPhone branché (ou en Wi-Fi) |
+| Nouvelle version | un bouton dans AltStore | IPA à glisser dans Sideloadly |
 
----
+**Si l'app est bloquée, ne la supprimez pas** : la liste, le budget et les recettes sont dedans. Réinstallez-la par-dessus **avec le même identifiant Apple**, tout revient.
 
-## Compiler l'IPA (sans Mac)
+### Avec AltStore (sans PC)
 
-Une app iPhone ne se compile que sur macOS : le workflow [.github/workflows/build-ipa.yml](.github/workflows/build-ipa.yml) le fait sur un Mac de GitHub à chaque envoi de code :
+AltStore, ce sont deux apps : **AltStore PAL**, la boutique, et **AltStore Classic**, qui installe les apps personnelles. Déjà en place pour une autre app, comme Mes Applis ? Passez directement à l'étape 5.
 
-1. compilation pour le simulateur ;
-2. **tests unitaires** ([LemwincherTests/](LemwincherTests/) : enseignes, panier, estimations, classement, horaires, carburants, rappels, lecture d'étiquettes et de tickets, suivi des prix, sauvegarde…) — l'IPA n'est produite que s'ils passent ;
-3. **tests d'interface** ([LemwincherUITests/](LemwincherUITests/)) : parcours complet de l'app à Toulouse (données de démonstration) avec **captures d'écran** publiées dans l'artefact `captures-ecran` ;
-4. compilation de `Lemwincher.ipa` (non signée), publiée comme artefact `Lemwincher-ipa`.
+1. **AltStore PAL** : ouvrir <https://altstore.io/download> dans Safari et suivre les étapes affichées.
+2. **AltStore Classic** : la prendre dans AltStore PAL, page *Browse*. Venue de là, elle n'expire pas et n'occupe aucune des 3 places d'un identifiant gratuit.
+3. **LocalDevVPN**, un VPN qui reste à l'intérieur de l'iPhone et dont AltStore Classic a besoin. Apple l'a retiré de l'App Store en décembre 2026 ; il reste une [copie pour AltStore PAL](https://api.altstore.io/source/localdevvpn-repo.surge.sh/repo.json?app=com.jkcoxson.LocalDevVPN), non officielle mais identique aux [fichiers de son co-auteur](https://github.com/se2crid/adp) (comparés le 25 décembre 2026).
 
-Depuis ce PC (Git et GitHub CLI installés) :
+La suite se passe dans **AltStore Classic**, en Wi-Fi :
 
-```powershell
-gh auth login --web --scopes workflow      # une seule fois
-gh repo create lemwincher --private --source . --push
-gh run watch                               # suivre la compilation
-gh run download -n Lemwincher-ipa -D dist  # récupérer dist\Lemwincher.ipa
-gh run download -n captures-ecran -D captures  # captures d'écran des tests
-```
-
-Mettez `[skip ci]` dans le message de commit pour ne pas lancer la compilation (dépôt privé : les minutes macOS comptent ×10).
-
-## Installer l'IPA sur l'iPhone depuis Windows
-
-L'IPA doit être signée avec votre identifiant Apple : **Sideloadly** le fait gratuitement.
-
-1. Installez **iTunes** et **iCloud** depuis le site d'Apple (pas la version Microsoft Store), puis **Sideloadly** depuis <https://sideloadly.io>.
-2. Branchez l'iPhone en USB, déverrouillez-le, touchez **« Faire confiance »**.
-3. Dans Sideloadly : glissez `dist\Lemwincher.ipa`, entrez votre identifiant Apple, cliquez **Start**.
-4. Sur l'iPhone : **Réglages → Confidentialité et sécurité → Mode développeur** (activer, redémarrage), puis **Réglages → Général → VPN et gestion de l'appareil** → faire confiance à votre identifiant.
-5. Ouvrez **Lemwincher** et autorisez la localisation et la caméra.
-
-> Identifiant Apple **gratuit** : l'app doit être re-signée **tous les 7 jours** (relancer Sideloadly, ou activer son rafraîchissement automatique en Wi-Fi). Compte **Apple Developer** (99 $/an) : 1 an.
-
----
-
-## Structure du code
+4. *Settings → Set up Remote AltServer → Begin Setup*. Autoriser l'accès au réseau local, puis aller dans *Réglages → Confidentialité et sécurité → Mode développeur* : sous « Autres appareils », toucher la ligne d'AltStore et taper le code de l'iPhone. Connecter ensuite LocalDevVPN.
+5. *Sources → +*, coller cette adresse, ajouter la source, puis toucher *FREE* à côté de Lemwincher :
 
 ```
-project.yml                      Projet Xcode (XcodeGen) : app + tests
-Config/Lemwincher-Info.plist     Clés Info.plist (vérification des prix en arrière-plan)
-.github/workflows/build-ipa.yml  Tests + IPA sur GitHub Actions
-Lemwincher/
-  App/        Point d'entrée, onglets, Siri, données de démonstration (tests d'interface)
-  Models/     Modèles, enseignes, calculs (panier, estimations, classement), horaires, carburants,
-              rappels, suivi des prix, lecture d'étiquettes / tickets, sauvegarde
-  Services/   API Open Prices / Open Food Facts / data.economie.gouv.fr, magasins (OSM/Plans) + cache,
-              localisation, compte Open Prices, Vision, notifications
-  Views/      Écrans SwiftUI
-  Resources/  Icône, couleur
-LemwincherTests/    Tests unitaires
-LemwincherUITests/  Tests d'interface + captures d'écran
+https://github.com/abasse-ali/lemwincher/releases/latest/download/altstore.json
 ```
 
-Sur un Mac : `brew install xcodegen && xcodegen generate`, puis ouvrez `Lemwincher.xcodeproj`.
+6. Se connecter avec son identifiant Apple, si AltStore le demande. Si l'app était déjà installée avec Sideloadly, prendre **le même identifiant** et ne pas la supprimer : elle est remplacée et garde ses données. Sur l'écran *Import Signing Certificate*, toucher *Skip* deux fois.
+
+Lemwincher prend une place sur les 3 d'un identifiant gratuit.
+
+Ensuite, AltStore renouvelle l'app en arrière-plan quand il le peut. Pour le faire soi-même, une fois par semaine : *My Apps → Refresh All*, avec le Wi-Fi et LocalDevVPN connecté. L'app le rappelle.
+
+En cas de blocage :
+- Aucune ligne d'AltStore sous « Autres appareils » : activer AltStore dans *Réglages → Confidentialité et sécurité → Réseau local*, couper tout autre VPN, relancer *Set up Remote AltServer* et rester sur la page Mode développeur. Si rien ne vient, redémarrer l'iPhone.
+- Erreur -29004, -22410 ou 503 à la connexion : dans *Settings*, sous *REMOTE ALTSERVER*, toucher *Server*, choisir un autre serveur, puis se reconnecter. Réessayer sans en changer ne sert à rien. Il faut souvent plusieurs essais. Éviter les serveurs *jkcoxson*, dont le profil est refusé (constaté le 25 décembre 2026).
+- AltStore demande l'UDID de l'iPhone (25 caractères, tiret compris) : sur un PC, iTunes le donne, iPhone branché, page *Résumé*, en cliquant sur *Numéro de série* jusqu'à lire *UDID*. Le copier **avant** de se connecter : Apple ferme vite la session.
+
+À savoir :
+- AltStore signe avec son propre certificat : les autres apps installées avec Sideloadly cesseront sans doute de s'ouvrir tant qu'elles n'auront pas été réinstallées ; leurs données restent.
+- Un seul VPN à la fois sur l'iPhone : LocalDevVPN coupe les autres tant qu'il est connecté.
+
+### Avec Sideloadly (depuis un PC)
+
+1. **Récupérer l'IPA**, toujours à la même adresse : <https://github.com/abasse-ali/lemwincher/releases/latest/download/Lemwincher.ipa>
+2. **Installer Sideloadly** sur le PC : <https://sideloadly.io> (il faut aussi iTunes et iCloud pour Windows, versions du site d'Apple et non du Microsoft Store).
+3. Brancher l'iPhone en USB, faire « Se fier à cet ordinateur ».
+4. Dans Sideloadly : glisser `Lemwincher.ipa`, saisir son identifiant Apple, laisser **Automatic app refresh** coché, cliquer **Start**.
+5. Sur l'iPhone :
+   - **Réglages → Général → VPN et gestion de l'appareil** → faire confiance à son identifiant Apple.
+   - **Réglages → Confidentialité et sécurité → Mode développeur** → activer (redémarrage demandé).
+
+Sideloadly la renouvelle ensuite tout seul si Sideloadly Daemon démarre avec Windows et si l'iPhone est, au moins une fois par semaine, branché au PC allumé ou sur le même Wi-Fi.
+
+### Mises à jour
+
+L'accueil annonce « Nouvelle version prête » : un bouton ouvre AltStore, qui l'installe par-dessus. Avec Sideloadly, refaire les étapes 1 et 4. La date de fin, la recherche de nouvelle version et les rappels sont dans *Réglages → Installation*.
+
+## D'où viennent les données
+
+Gratuites, sans clé ni compte :
+
+- **Prix** : [Open Prices](https://prices.openfoodfacts.org), une base collaborative de prix relevés sur les étiquettes et les tickets. Seuls de vrais prix sont affichés, avec le magasin et la date ; ceux relevés dans un autre magasin de la même enseigne sont signalés. S'y ajoutent les prix notés soi-même et ceux lus sur les sites des enseignes.
+- **Magasins et horaires** : OpenStreetMap, avec Plans en secours.
+- **Produits** (photo, contenance, Nutri-Score…) : Open Food Facts.
+- **Carburants** : prix-carburants.gouv.fr. **Rappels de produits** : RappelConso.
+- **Étiquettes et tickets** : lus sur l'iPhone, aucune photo n'est envoyée, sauf partage volontaire sur Open Prices.
+
+La liste, le budget et les recettes restent sur l'iPhone. *Réglages → Sauvegarde* en fait un fichier.
+
+## Développement
+
+Projet généré par [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`project.yml`), compilé sans signature par GitHub Actions avec Xcode 26.6 :
+
+- `build-ipa.yml` : chaque changement sur `main` compile l'IPA et lance les tests unitaires en même temps, puis publie une version `v<numéro>` avec `Lemwincher.ipa` et son catalogue AltStore (`tools/altstore.py`). La première ligne du message de commit devient la nouveauté affichée dans l'app et dans AltStore.
+- `verifier.yml` : contrôle des types en quelques minutes, sur les branches `type/…`.
+- `captures.yml` : tests unitaires et parcours de chaque onglet sur simulateur, avec les captures d'écran, sur les branches `lab/…` ou à la demande.
+
+Dans `Lemwincher/` : `App/` (entrée, onglets, Siri, données de démonstration), `Models/` (données, calculs), `Services/` (sites, magasins, notifications, enregistrement), `Views/` (écrans ; couleurs, cartes et boutons communs dans `Theme.swift` et `Components.swift`). `LemwincherWidgets/` : les minuteurs de la Dynamic Island. Tests dans `LemwincherTests/` et `LemwincherUITests/`.

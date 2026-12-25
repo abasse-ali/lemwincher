@@ -29,15 +29,13 @@ struct TrackedPagesSection: View {
                     if model.trackedRefreshing {
                         ProgressView().controlSize(.small)
                     } else {
-                        Button("Tout mettre à jour") {
+                        Button("Mettre à jour") {
                             Task { await model.refreshTrackedPages(force: true) }
                         }
-                        .font(.caption.weight(.semibold))
+                        .font(.subheadline)
                         .textCase(nil)
                     }
                 }
-            } footer: {
-                Text("Rayons capturés sur les sites des enseignes : leurs prix sont relus à l'ouverture de l'app (au plus toutes les 12 h) et vous êtes prévenu des baisses.")
             }
         }
     }
@@ -46,31 +44,29 @@ struct TrackedPagesSection: View {
 struct TrackedPageRow: View {
     let page: TrackedPage
 
+    /// « Mis à jour il y a 2 h · 3 changements », « En pause ».
+    private var state: String {
+        guard page.autoUpdate else { return "En pause" }
+        let changes = page.lastChanges == 0 ? nil
+            : page.lastChanges == 1 ? "1 changement" : "\(page.lastChanges) changements"
+        return Fmt.join("Mis à jour \(Fmt.ago(page.lastChecked))", changes)
+    }
+
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: page.autoUpdate ? "arrow.triangle.2.circlepath.circle.fill" : "pause.circle.fill")
-                .font(.title2)
-                .foregroundStyle(page.autoUpdate ? Color.brand : Color.secondary)
+            StoreLogo(url: page.store.displayLogoURL, size: 44, chainKey: page.store.chainKey)
             VStack(alignment: .leading, spacing: 2) {
                 Text(page.shortTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(Fmt.join(page.siteName, page.store.name,
+                    .lineLimit(2)
+                Text(Fmt.join(page.store.name,
                               page.productCodes.count == 1 ? "1 produit" : "\(page.productCodes.count) produits"))
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if let error = page.lastError {
-                    Text(error)
-                        .font(.caption2)
-                        .foregroundStyle(Color.orange)
-                        .lineLimit(2)
-                } else {
-                    Text("Mis à jour \(Fmt.ago(page.lastChecked))"
-                         + (page.lastChanges > 0 ? " · \(page.lastChanges) changement\(page.lastChanges > 1 ? "s" : "")" : ""))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
+                Text(page.lastError ?? state)
+                    .font(.footnote)
+                    .foregroundStyle(page.lastError == nil ? Color.secondary : Color.red)
+                    .lineLimit(2)
             }
         }
     }
@@ -102,16 +98,11 @@ struct TrackedPageView: View {
             }
             List {
                 Section {
-                    LabeledContent("Site", value: page.siteName)
                     LabeledContent("Magasin", value: page.store.name)
                     LabeledContent("Mis à jour", value: Fmt.ago(page.lastChecked))
-                    if let error = page.lastError {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(Color.orange)
-                    }
+                    if let error = page.lastError { TroubleLabel(text: error) }
                     Toggle("Mise à jour automatique", isOn: autoUpdate)
-                        .tint(Color.brand)
+                        .tint(Color.brandFill)
                     Button {
                         Task { await model.refreshTrackedPages(only: page.id) }
                     } label: {
@@ -125,11 +116,7 @@ struct TrackedPageView: View {
                     }
                     .disabled(model.trackedRefreshing)
                     .accessibilityIdentifier("refreshTrackedPage")
-                    Button {
-                        showPage = true
-                    } label: {
-                        Label("Ouvrir la page", systemImage: "safari")
-                    }
+                    Button("Ouvrir la page", systemImage: "safari") { showPage = true }
                 }
 
                 Section {
@@ -140,16 +127,12 @@ struct TrackedPageView: View {
                     }
                 } header: {
                     Text(products.count == 1 ? "1 produit" : "\(products.count) produits")
-                } footer: {
-                    Text("Derniers prix lus sur le site, rattachés à \(page.store.name). ↓ ↑ : variation depuis la lecture précédente.")
                 }
 
                 Section {
-                    Button(role: .destructive) {
+                    Button("Ne plus suivre ce rayon", role: .destructive) {
                         model.state.trackedPages.removeAll { $0.id == pageID }
                         dismiss()
-                    } label: {
-                        Label("Ne plus suivre ce rayon", systemImage: "trash")
                     }
                 } footer: {
                     Text("Les prix déjà relevés restent dans « Mes prix ».")
@@ -166,8 +149,7 @@ struct TrackedPageView: View {
                                  customSite: site == nil ? url.map { DriveSite.custom(for: page.store, url: $0) } : nil)
             }
         } else {
-            ContentUnavailableView("Rayon retiré", systemImage: "trash",
-                                   description: Text("Ce rayon n'est plus suivi."))
+            ContentUnavailableView("Ce rayon n'est plus suivi", systemImage: "tray")
         }
     }
 }
@@ -179,31 +161,33 @@ struct TrackedProductRow: View {
     let currency: String
 
     var body: some View {
-        HStack(spacing: 10) {
-            ProductThumb(url: latest.product.imageURL, size: 40, name: latest.product.name)
+        HStack(spacing: 12) {
+            ProductThumb(url: latest.product.imageURL, size: 48, name: latest.product.name)
             VStack(alignment: .leading, spacing: 2) {
                 Text(latest.product.name)
-                    .font(.subheadline)
                     .lineLimit(2)
-                let details = Fmt.join(latest.product.brand, latest.product.quantity, "lu \(Fmt.ago(latest.date))")
-                Text(details)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: 2) {
-                if latest.isDiscounted {
-                    PromoBadge()
+                let details = Fmt.join(latest.product.brand, latest.product.quantity)
+                if !details.isEmpty {
+                    Text(details)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
+                if latest.isDiscounted { PromoBadge() }
+            }
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 2) {
                 Text(Fmt.price(latest.price, currency))
-                    .font(.subheadline.bold().monospacedDigit())
+                    .font(.headline.monospacedDigit())
                 if let previous, abs(previous.price - latest.price) >= 0.005 {
+                    // Depuis la lecture précédente : une baisse en vert, une hausse en gris.
                     let drop = latest.price < previous.price
-                    Label(Fmt.price(abs(latest.price - previous.price), currency),
-                          systemImage: drop ? "arrow.down" : "arrow.up")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(drop ? Color.green : Color.red)
+                    InlineLabel(Fmt.price(abs(latest.price - previous.price), currency),
+                                systemImage: drop ? "arrow.down" : "arrow.up", spacing: 3)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(drop ? Color.brand : Color.secondary)
+                        .accessibilityLabel((drop ? "En baisse de " : "En hausse de ")
+                                            + Fmt.price(abs(latest.price - previous.price), currency))
                 }
             }
             .fixedSize()

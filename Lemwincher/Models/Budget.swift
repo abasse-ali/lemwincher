@@ -41,11 +41,13 @@ struct Expense: Identifiable, Codable, Hashable {
     var category: ExpenseCategory = .groceries
     var note: String? = nil
     var itemCount: Int? = nil
+    /// Créée depuis « Ma liste » : un ticket du même jour la contient sans doute déjà.
+    var fromList: Bool? = nil
 }
 
 extension Expense {
     enum CodingKeys: String, CodingKey {
-        case id, amount, date, storeName, storeID, chainKey, category, note, itemCount
+        case id, amount, date, storeName, storeID, chainKey, category, note, itemCount, fromList
     }
 
     init(from decoder: Decoder) throws {
@@ -59,6 +61,7 @@ extension Expense {
         category = (try? c.decode(ExpenseCategory.self, forKey: .category)) ?? .groceries
         note = try? c.decode(String.self, forKey: .note)
         itemCount = try? c.decode(Int.self, forKey: .itemCount)
+        fromList = try? c.decode(Bool.self, forKey: .fromList)
     }
 }
 
@@ -108,21 +111,24 @@ struct BudgetSummary {
         return .ok
     }
 
-    /// Message affiché sous la jauge.
-    func message(currency: String) -> String {
-        switch status {
-        case .over:
-            return "Budget dépassé de \(Fmt.price(spent - budget, currency)) ce mois-ci."
-        case .warning:
-            if fraction >= 0.8 {
-                return "Attention : \(Int((fraction * 100).rounded())) % du budget est déjà dépensé."
-            }
-            return "Au rythme actuel, vous dépenserez environ \(Fmt.price(projected, currency)) d'ici la fin du mois."
-        case .ok:
-            if spent == 0 { return "Aucune dépense pour l'instant : ajoutez vos courses avec le bouton +." }
-            return "Vous êtes dans les clous : continuez comme ça !"
+    /// Ce qu'il faut surveiller ; nil quand tout va bien, et quand le budget est dépassé (le montant en rouge le dit).
+    func warning(currency: String) -> String? {
+        guard status == .warning else { return nil }
+        if fraction >= 0.8 {
+            return "\(Int((fraction * 100).rounded())) % du budget est déjà dépensé."
         }
+        return "Au rythme actuel, vous dépenserez environ \(Fmt.price(projected, currency)) d'ici la fin du mois."
     }
+}
+
+/// Achats d'un même jour dans un même magasin : un seul passage en caisse (chaque article coché dans « Ma liste »
+/// est une dépense).
+struct ShoppingTrip: Identifiable, Hashable {
+    let id: String
+    /// Au moins une, la plus récente d'abord.
+    let expenses: [Expense]
+
+    var total: Double { expenses.reduce(0) { $0 + $1.amount } }
 }
 
 /// Total d'une période passée (historique).
@@ -134,6 +140,9 @@ struct PeriodTotal: Identifiable, Hashable {
 
 /// Point de la courbe des dépenses cumulées.
 struct BudgetPoint: Identifiable, Hashable {
+    static let spent = "Dépensé"
+    static let pace = "Rythme prévu"
+
     let date: Date
     let amount: Double
     let series: String
@@ -167,7 +176,20 @@ enum BudgetEngine {
                 chainKey: store?.chainKey,
                 category: .groceries,
                 note: purchaseNote(item.pricedProduct.name, quantity: item.quantity),
-                itemCount: item.quantity)
+                itemCount: item.quantity,
+                fromList: true)
+    }
+
+    /// Achats du jour d'un ticket déjà comptés depuis « Ma liste ».
+    static func listPurchases(_ expenses: [Expense], on date: Date, calendar: Calendar = .current) -> [Expense] {
+        expenses.filter { $0.fromList == true && calendar.isDate($0.date, inSameDayAs: date) }
+    }
+
+    /// Dans ce magasin, ou une autre adresse de la même enseigne, ou sans magasin connu.
+    static func matches(_ expense: Expense, store: Store) -> Bool {
+        if expense.storeID == store.id { return true }
+        if let key = expense.chainKey ?? Chain.key(brand: nil, name: expense.storeName) { return key == store.chainKey }
+        return expense.storeID == nil && expense.storeName == nil
     }
 
     /// Quantité changée sur un article déjà coché : la dépense suit (même prix unitaire).
@@ -222,7 +244,22 @@ enum BudgetEngine {
         return result
     }
 
-    /// Courbe des dépenses cumulées jour après jour, et rythme idéal (budget réparti sur la période).
+    /// Dépenses regroupées par jour, magasin et catégorie, les plus récentes d'abord. Sans magasin, une dépense
+    /// reste seule, sauf les articles cochés dans la liste (ils ont un nombre d'articles).
+    static func trips(_ expenses: [Expense], calendar: Calendar = .current) -> [ShoppingTrip] {
+        var order: [String] = []
+        var groups: [String: [Expense]] = [:]
+        for expense in expenses.sorted(by: { $0.date > $1.date }) {
+            let day = Int(calendar.startOfDay(for: expense.date).timeIntervalSinceReferenceDate)
+            let place = expense.storeID ?? expense.storeName ?? (expense.itemCount == nil ? expense.id.uuidString : "liste")
+            let key = "\(day)|\(place)|\(expense.category.rawValue)"
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(expense)
+        }
+        return order.compactMap { key in groups[key].map { ShoppingTrip(id: key, expenses: $0) } }
+    }
+
+    /// Courbe des dépenses cumulées jour après jour, et rythme prévu (budget réparti sur la période).
     static func cumulative(_ summary: BudgetSummary, calendar: Calendar = .current) -> [BudgetPoint] {
         var points: [BudgetPoint] = []
         var total = 0.0
@@ -231,11 +268,11 @@ enum BudgetEngine {
             guard let day = calendar.date(byAdding: .day, value: offset, to: summary.period.start),
                   let next = calendar.date(byAdding: .day, value: 1, to: day) else { continue }
             total += ordered.filter { $0.date >= day && $0.date < next }.reduce(0) { $0 + $1.amount }
-            points.append(BudgetPoint(date: day, amount: total, series: "Dépensé"))
+            points.append(BudgetPoint(date: day, amount: total, series: BudgetPoint.spent))
         }
         let lastDay = calendar.date(byAdding: .day, value: summary.period.days - 1, to: summary.period.start) ?? summary.period.end
-        points.append(BudgetPoint(date: summary.period.start, amount: 0, series: "Rythme idéal"))
-        points.append(BudgetPoint(date: lastDay, amount: summary.budget, series: "Rythme idéal"))
+        points.append(BudgetPoint(date: summary.period.start, amount: 0, series: BudgetPoint.pace))
+        points.append(BudgetPoint(date: lastDay, amount: summary.budget, series: BudgetPoint.pace))
         return points
     }
 

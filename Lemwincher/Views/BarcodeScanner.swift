@@ -18,47 +18,46 @@ struct BarcodeScannerSheet: View {
                 case .some(true):
                     ScannerRepresentable(onCode: onCode)
                         .ignoresSafeArea()
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(Color.white.opacity(0.9), lineWidth: 3)
-                        .frame(width: 280, height: 160)
+                    RoundedRectangle(cornerRadius: Look.corner, style: .continuous)
+                        .stroke(Color.white, lineWidth: 3)
+                        .frame(width: 290, height: 170)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 case .some(false):
-                    VStack(spacing: 12) {
-                        Image(systemName: "camera.fill").font(.largeTitle)
-                        Text("Accès à la caméra refusé").font(.headline)
-                        Text("Autorisez la caméra pour Lemwincher dans les Réglages de l'iPhone, ou tapez le code-barres ci-dessous.")
-                            .multilineTextAlignment(.center)
+                    ContentUnavailableView {
+                        Label("Appareil photo désactivé", systemImage: "camera")
+                    } description: {
+                        Text("Autorisez-le dans les Réglages de l'iPhone, ou tapez le code-barres ci-dessous.")
+                    } actions: {
                         Button("Ouvrir les Réglages") {
                             if let url = URL(string: UIApplication.openSettingsURLString) {
                                 UIApplication.shared.open(url)
                             }
                         }
-                        .buttonStyle(.glassProminent)
+                        .primaryButton()
                     }
-                    .foregroundStyle(Color.white)
-                    .padding(32)
+                    .environment(\.colorScheme, .dark)
                 case .none:
                     ProgressView().tint(Color.white)
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                HStack {
+                HStack(spacing: 10) {
                     TextField("Ou tapez le code-barres", text: $manualCode)
                         .keyboardType(.numberPad)
-                        .textFieldStyle(.roundedBorder)
-                    Button("OK") {
-                        let code = manualCode.trimmed
-                        if !code.isEmpty { onCode(code) }
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 50)
+                        .glassEffect(.regular, in: .capsule)
+                    if manualCode.trimmed.isBarcodeLike {
+                        Button("OK") { onCode(manualCode.trimmed) }
+                            .primaryButton()
                     }
-                    .buttonStyle(.glassProminent)
-                    .disabled(manualCode.trimmed.isEmpty)
                 }
                 .padding()
-                .background(.ultraThinMaterial)
+                .animation(.snappy, value: manualCode.trimmed.isBarcodeLike)
             }
             .navigationTitle("Scanner un produit")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Fermer") { dismiss() }

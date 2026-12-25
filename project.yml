@@ -12,7 +12,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.4.0"
+    MARKETING_VERSION: "3.0.0"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -40,7 +40,7 @@ targets:
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Lemwincher utilise votre position pour trouver les supermarchés et les stations-service autour de vous et comparer leurs prix."
         INFOPLIST_KEY_NSCameraUsageDescription: "La caméra sert à scanner les codes-barres, à lire les étiquettes de prix et les tickets de caisse."
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
-        # Écran de lancement (citron sur fond vert) : clé UILaunchScreen de Config/Lemwincher-Info.plist.
+        # Écran de lancement : clé UILaunchScreen de Config/Lemwincher-Info.plist.
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         # Couleurs et images appelées par leur nom (Color("Brand")) : pas d'extensions générées
         # qui entreraient en conflit avec Color.brand.
@@ -59,6 +59,8 @@ targets:
       path: LemwincherWidgets/Info.plist
       properties:
         CFBundleDisplayName: Lemwincher
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:

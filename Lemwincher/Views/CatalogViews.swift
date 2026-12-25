@@ -2,25 +2,35 @@ import SwiftUI
 
 // MARK: - Grille des rayons
 
-/// Les rayons du catalogue, en tuiles (3 par ligne).
+/// Les rayons du catalogue, en petites cartes (2 par ligne) : les plus courants, puis tous à la demande.
 /// Des boutons (et non des liens) : plusieurs liens dans une même ligne de liste s'ouvriraient tous à la fois.
 struct RayonGrid: View {
     let onSelect: (Rayon) -> Void
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+    @State private var showAll = false
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(Rayon.all) { rayon in
-                Button {
-                    onSelect(rayon)
-                } label: {
-                    RayonTile(rayon: rayon)
+        let shown = showAll ? Rayon.all : Array(Rayon.all.prefix(8))
+        VStack(spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
+                ForEach(shown) { rayon in
+                    Button {
+                        onSelect(rayon)
+                    } label: {
+                        RayonTile(rayon: rayon)
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityIdentifier("rayon-\(rayon.tag)")
                 }
+            }
+            if !showAll {
+                Button("Tous les rayons") {
+                    withAnimation(.snappy) { showAll = true }
+                }
+                .font(.subheadline)
                 .buttonStyle(.borderless)
-                .accessibilityIdentifier("rayon-\(rayon.tag)")
+                .accessibilityIdentifier("allRayons")
             }
         }
-        .padding(.vertical, 6)
     }
 }
 
@@ -28,23 +38,22 @@ struct RayonTile: View {
     let rayon: Rayon
 
     var body: some View {
-        VStack(spacing: 6) {
+        HStack(spacing: 10) {
             Image(systemName: rayon.icon)
-                .font(.title2)
-                .foregroundStyle(Color.white)
-                .frame(width: 46, height: 46)
-                .background(Color(hue: rayon.hue, saturation: 0.55, brightness: 0.85).gradient,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .font(.body)
+                .foregroundStyle(Color.brand)
+                .frame(width: 26)
             Text(rayon.name)
-                .font(.caption.weight(.medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(Color.primary)
-                .multilineTextAlignment(.center)
+                .multilineTextAlignment(.leading)
                 .lineLimit(2)
                 .minimumScaleFactor(0.85)
-                .frame(height: 32, alignment: .top)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background(Look.surface, in: .rect(cornerRadius: 18))
     }
 }
 
@@ -93,10 +102,7 @@ struct RayonView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            } footer: {
-                Text(modeDescription)
+                .clearListRow(top: 0, bottom: 0)
             }
 
             Section {
@@ -108,25 +114,23 @@ struct RayonView: View {
                     }
                 }
                 if let errorText {
-                    Text(errorText).font(.footnote).foregroundStyle(.secondary)
+                    TroubleLabel(text: errorText)
+                    Button("Réessayer") { Task { await reload() } }
                 }
             } header: {
                 if mode == .all && total > 0 {
-                    Text("\(total.formatted()) produits")
+                    Text("\(Fmt.count(total)) produits")
+                } else if mode == .cheapest && !cheapest.isEmpty {
+                    Text("Prix les plus bas au kilo ou au litre")
                 }
             }
         }
         .navigationTitle(rayon.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filter, prompt: "Chercher dans \(rayon.name.lowercased())")
-        .task(id: reloadKey) { await reload() }
-    }
-
-    private var modeDescription: String {
-        switch mode {
-        case .all: return "Tous les produits vendus en France (Open Food Facts), les plus courants d'abord."
-        case .priced: return "Produits dont le prix a été relevé en magasin (Open Prices) : touchez-en un pour comparer."
-        case .cheapest: return "Prix au kilo / au litre les plus bas relevés en France ces 12 derniers mois."
+        .loads(for: reloadKey) {
+            await reload()
+            return errorText == nil
         }
     }
 
@@ -157,7 +161,7 @@ struct RayonView: View {
             ForEach(shown, id: \.code) { product in
                 NavigationLink(value: product.asProduct()) {
                     ProductRow(product: product.asProduct(),
-                               subtitle: product.priceCount.map { "\($0) prix relevés" })
+                               subtitle: product.priceCount.map { "\($0) prix relevé\($0 > 1 ? "s" : "")" })
                 }
                 .onAppear {
                     if product.code == shown.last?.code { Task { await loadMore() } }
@@ -183,14 +187,13 @@ struct RayonView: View {
     private func hiddenNote(_ hidden: Int) -> some View {
         if hidden > 0 {
             HStack {
-                Label(hidden == 1 ? "1 produit au porc masqué" : "\(hidden) produits au porc masqués",
-                      systemImage: "eye.slash")
+                Text(hidden == 1 ? "1 produit au porc masqué" : "\(hidden) produits au porc masqués")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Spacer()
                 if !loading && (mode == .all ? hasMore : (mode == .priced && pricedHasMore)) {
                     Button("Voir plus") { Task { await loadMore() } }
-                        .font(.footnote.weight(.semibold))
+                        .font(.footnote)
                         .buttonStyle(.borderless)
                 }
             }
@@ -273,7 +276,7 @@ struct RayonView: View {
                                                   currency: model.settings.currency)
             let text = filter.trimmed
             if !text.isEmpty {
-                observations = observations.filter { $0.productName.localizedCaseInsensitiveContains(text) }
+                observations = observations.filter { $0.productName.localizedStandardContains(text) }
             }
             // Unité la plus fréquente du rayon (kg ou L).
             let units = observations.compactMap { $0.unitAmount?.unit }
@@ -301,27 +304,13 @@ struct CatalogRow: View {
                 Text(item.product.name).lineLimit(2)
                 let details = Fmt.join(item.product.brand, item.product.quantity)
                 if !details.isEmpty {
-                    Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(details).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 6)
             if let grade = item.nutriScore {
-                NutriMiniBadge(grade: grade)
+                NutriScoreTag(grade: grade)
             }
         }
-    }
-}
-
-/// Petite lettre Nutri-Score.
-struct NutriMiniBadge: View {
-    let grade: String
-
-    var body: some View {
-        Text(grade.uppercased())
-            .font(.caption.bold())
-            .foregroundStyle(Color.white)
-            .frame(width: 24, height: 24)
-            .background(GradeBadge.color(for: grade), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .accessibilityLabel("Nutri-Score \(grade.uppercased())")
     }
 }

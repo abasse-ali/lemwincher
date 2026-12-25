@@ -21,14 +21,25 @@ enum StoreFinder {
     /// Au-delà, on ne garde que les supérettes les plus proches (tous les supermarchés sont conservés).
     private static let maxConvenienceStores = 250
 
-    static func nearby(lat: Double, lon: Double, radiusKm: Double) async -> Result {
+    /// `early` reçoit les magasins de Photon sans attendre Overpass, qui peut mettre une demi-minute.
+    static func nearby(lat: Double, lon: Double, radiusKm: Double,
+                       early: @MainActor (Result) -> Void) async -> Result {
         async let osmTask = overpassStores(lat: lat, lon: lon, radiusMeters: Int(radiusKm * 1000))
         async let photonTask = photonStores(lat: lat, lon: lon, radiusKm: radiusKm)
         async let openPricesTask = openPricesLocations(lat: lat, lon: lon, radiusKm: radiusKm)
-        let overpassResult = await osmTask
         let photonResult = await photonTask
-        let openPricesResult = await openPricesTask
+        if photonResult?.isEmpty == false {
+            let first = await assemble(overpass: nil, photon: photonResult, openPrices: [],
+                                       lat: lat, lon: lon, radiusKm: radiusKm)
+            await early(first)
+        }
+        return await assemble(overpass: await osmTask, photon: photonResult, openPrices: await openPricesTask,
+                              lat: lat, lon: lon, radiusKm: radiusKm)
+    }
 
+    private static func assemble(overpass overpassResult: [Store]?, photon photonResult: [Store]?,
+                                 openPrices openPricesResult: [OPLocation],
+                                 lat: Double, lon: Double, radiusKm: Double) async -> Result {
         var merged: [String: Store] = [:]
         // Photon d'abord, puis Overpass (plus complet : horaires, téléphone, enseigne) par-dessus.
         for store in photonResult ?? [] {

@@ -50,22 +50,45 @@ final class BudgetTests: XCTestCase {
         XCTAssertEqual(summary.status, .ok)
     }
 
-    func testSummaryWarningAndOver() {
+    func testSummaryWarningAndOver() throws {
         let now = Fixtures.date(2026, 11, 10)
         let pace = BudgetEngine.summary(expenses: [expense(60, Fixtures.date(2026, 11, 3))],
                                         budget: 100, startDay: 1, now: now, calendar: cal)
         XCTAssertEqual(pace.status, .warning, "60 € en 10 jours : environ 180 € en fin de mois")
-        XCTAssertTrue(pace.message(currency: "EUR").contains("rythme"))
+        XCTAssertTrue(try XCTUnwrap(pace.warning(currency: "EUR")).contains("rythme"))
 
         let eighty = BudgetEngine.summary(expenses: [expense(85, Fixtures.date(2026, 11, 3))],
                                           budget: 100, startDay: 1, now: Fixtures.date(2026, 11, 28), calendar: cal)
         XCTAssertEqual(eighty.status, .warning)
+        XCTAssertEqual(eighty.warning(currency: "EUR"), "85 % du budget est déjà dépensé.")
 
         let over = BudgetEngine.summary(expenses: [expense(70, Fixtures.date(2026, 11, 3)), expense(45, Fixtures.date(2026, 11, 9))],
                                         budget: 100, startDay: 1, now: now, calendar: cal)
         XCTAssertEqual(over.status, .over)
         XCTAssertEqual(over.dailyAllowance, 0)
-        XCTAssertTrue(over.message(currency: "EUR").hasPrefix("Budget dépassé"))
+        XCTAssertNil(over.warning(currency: "EUR"), "le montant en rouge le dit déjà")
+    }
+
+    /// Cocher sa liste crée une dépense par article : elles forment un seul passage en caisse.
+    func testTripsGroupTheSameStoreAndDay() {
+        func bought(_ amount: Double, _ date: Date, store: String?, items: Int? = 1) -> Expense {
+            Expense(amount: amount, date: date, storeName: store, note: "article", itemCount: items)
+        }
+        let list = [
+            bought(2, Fixtures.date(2026, 11, 3, 10), store: "Lidl"),
+            bought(3, Fixtures.date(2026, 11, 3, 11), store: "Lidl"),
+            bought(9, Fixtures.date(2026, 11, 3, 12), store: "Aldi"),
+            bought(4, Fixtures.date(2026, 11, 2, 12), store: "Lidl"),
+            bought(1, Fixtures.date(2026, 11, 1, 9), store: nil),
+            bought(1, Fixtures.date(2026, 11, 1, 9, 5), store: nil),
+            bought(20, Fixtures.date(2026, 11, 1, 10), store: nil, items: nil),
+            bought(30, Fixtures.date(2026, 11, 1, 11), store: nil, items: nil),
+        ]
+        let trips = BudgetEngine.trips(list, calendar: cal)
+        XCTAssertEqual(trips.map(\.expenses.count), [1, 2, 1, 1, 1, 2])
+        XCTAssertEqual(trips.map(\.total), [9, 5, 4, 30, 20, 2])
+        XCTAssertEqual(Set(trips.map(\.id)).count, trips.count)
+        XCTAssertTrue(BudgetEngine.trips([]).isEmpty)
     }
 
     func testThresholds() {
@@ -91,10 +114,10 @@ final class BudgetTests: XCTestCase {
 
         let summary = BudgetEngine.summary(expenses: expenses, budget: 100, startDay: 1, now: now, calendar: cal)
         let points = BudgetEngine.cumulative(summary, calendar: cal)
-        let spent = points.filter { $0.series == "Dépensé" }.map(\.amount)
+        let spent = points.filter { $0.series == BudgetPoint.spent }.map(\.amount)
         XCTAssertEqual(spent, [10, 10, 15, 15, 15])
-        let ideal = points.filter { $0.series == "Rythme idéal" }.map(\.amount)
-        XCTAssertEqual(ideal, [0, 100])
+        let pace = points.filter { $0.series == BudgetPoint.pace }.map(\.amount)
+        XCTAssertEqual(pace, [0, 100])
     }
 
     func testShares() {

@@ -16,7 +16,8 @@ struct SearchView: View {
     @State private var catalogLoading = false
     @State private var catalogTotal = 0
     @State private var recent: [PriceObservation] = []
-    @State private var recentLoading = false
+    /// Zone et heure de ces derniers prix : ils ne sont pas redemandés à chaque retour sur l'onglet.
+    @State private var recentLoaded: (zone: String, date: Date)? = nil
     @State private var showScanner = false
 
     private var trimmedQuery: String { query.trimmed }
@@ -31,15 +32,12 @@ struct SearchView: View {
                 }
             }
             .navigationTitle("Produits")
-            .searchable(text: $query, prompt: "Produit, marque ou code-barres")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Produit, marque ou code-barres")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { SettingsButton() }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showScanner = true
-                    } label: {
-                        Label("Scanner", systemImage: "barcode.viewfinder")
-                    }
+                    Button("Scanner", systemImage: "barcode.viewfinder") { showScanner = true }
                 }
             }
             .sheet(isPresented: $showScanner) {
@@ -48,17 +46,23 @@ struct SearchView: View {
                     path.append(Product(code: code, name: code))
                 }
             }
-            .task(id: query) { await search() }
+            .loads(for: query) {
+                await search()
+                return searchError == nil
+            }
             .task(id: model.locationKey) {
-                await loadRecent()
-                await model.enrichProducts()
-                await refreshWatchlistIfNeeded()
-                await model.refreshRecalls()
+                async let prices: Void = loadRecentIfNeeded()
+                async let recalls: Void = model.refreshRecalls()
                 await model.checkRecalls(for: model.state.recentProducts.map(\.code) + model.state.watchlist.map(\.id))
+                _ = await (prices, recalls)
+                await refreshWatchlistIfNeeded()
+                await model.enrichProducts()
             }
             .refreshable {
-                await loadRecent()
-                await model.checkWatchlist(notify: false)
+                await Task {
+                    await loadRecent()
+                    await model.checkWatchlist(notify: false)
+                }.value
             }
             .appDestinations()
         }
@@ -93,124 +97,91 @@ struct SearchView: View {
                     }
                 }
             } footer: {
-                Text("Meilleur prix relevé autour de vous ces 60 derniers jours. Vous recevez une notification en cas de baisse.")
+                Text("Meilleur prix des 60 derniers jours près de vous. Une notification vous prévient des baisses.")
             }
         }
     }
 
-    /// Lien vers les rappels de produits du département.
+    /// Lien vers les rappels de produits du département ; en rouge si l'un de vos produits est concerné.
     private var recallsSection: some View {
-        let mine = (model.state.shoppingList.map(\.product.code) + model.state.recentProducts.map(\.code) + model.state.watchlist.map(\.id))
-            .filter { model.recall(for: $0) != nil }
+        let mine = Set((model.state.shoppingList.map(\.pricedProduct.code) + model.state.recentProducts.map(\.code)
+                        + model.state.watchlist.map(\.id))
+            .filter { model.recall(for: $0) != nil })
         let count = model.localRecalls.count
         return Section {
             NavigationLink {
                 RecallsView()
             } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.shield.fill")
-                        .font(.title3)
-                        .foregroundStyle(Color.white)
-                        .frame(width: 40, height: 40)
-                        .background(mine.isEmpty ? Color.red.opacity(0.8) : Color.red, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Rappels de produits").font(.headline)
-                        Text(recallsSubtitle(count: count, mine: Set(mine).count))
-                            .font(.caption)
-                            .foregroundStyle(mine.isEmpty ? Color.secondary : Color.red)
+                LabeledContent {
+                    if !mine.isEmpty {
+                        Text(mine.count == 1 ? "1 de vos produits" : "\(mine.count) de vos produits")
+                            .foregroundStyle(.red)
+                    } else if count > 0 {
+                        Text("\(count) ce mois-ci")
                     }
+                } label: {
+                    Label("Rappels de produits", systemImage: "exclamationmark.shield")
                 }
             }
             .accessibilityIdentifier("recallsLink")
         }
     }
 
-    private func recallsSubtitle(count: Int, mine: Int) -> String {
-        if mine > 0 { return "\(mine) de vos produits concerné\(mine > 1 ? "s" : "") !" }
-        if model.recallsLoading && count == 0 { return "Chargement…" }
-        let place = model.departmentName.map { " (\($0) et France entière)" } ?? ""
-        return "\(count) rappel\(count > 1 ? "s" : "") alimentaire\(count > 1 ? "s" : "") ces 30 jours\(place)"
-    }
-
     // MARK: Contenu
 
     @ViewBuilder
     private var idleContent: some View {
-        // Deux grandes tuiles : scanner un code-barres, comparer le rapport quantité/prix.
         Section {
             HStack(spacing: 12) {
                 Button {
                     showScanner = true
                 } label: {
-                    BentoTile(title: "Scanner",
-                              subtitle: "Le prix d'un produit dans chaque magasin autour de vous",
-                              systemImage: "barcode.viewfinder", tint: .blue)
+                    ActionCard(title: "Scanner", subtitle: "Son prix dans chaque magasin", systemImage: "barcode.viewfinder")
                 }
-                .buttonStyle(.plain)
                 .accessibilityIdentifier("scanTile")
 
                 Button {
                     path.append(ValueCompareRoute())
                 } label: {
-                    BentoTile(title: "Comparer",
-                              subtitle: "Le plus avantageux au kilo, au litre ou à la pièce",
-                              systemImage: "scalemass.fill", tint: .brand)
+                    ActionCard(title: "Comparer", subtitle: "Le moins cher au kilo ou au litre", systemImage: "scalemass")
                 }
-                .buttonStyle(.plain)
                 .accessibilityIdentifier("compareLink")
             }
-            .clearListRow(top: 2, bottom: 2)
-        } footer: {
-            Text("Scannez ou cherchez un produit pour voir son prix dans chaque magasin autour de vous, du moins cher au plus cher.")
+            .buttonStyle(PressStyle())
+            .clearListRow(top: 0, bottom: 0)
         }
 
-        Section {
-            RayonGrid { rayon in
-                path.append(rayon)
-            }
-        } header: {
-            Text("Rayons")
-        } footer: {
-            Text("Des centaines de milliers de produits vendus en France, avec leur photo, leur Nutri-Score et les prix relevés.")
+        Section("Rayons") {
+            RayonGrid { path.append($0) }
+                .clearListRow(top: 0, bottom: 0)
         }
 
         TrackedPagesSection()
 
         watchlistSection
 
-        recallsSection
-
         if !model.state.recentProducts.isEmpty {
             Section("Consultés récemment") {
-                ForEach(model.state.recentProducts) { product in
+                ForEach(model.state.recentProducts.prefix(6)) { product in
                     NavigationLink(value: product) {
                         ProductRow(product: product,
-                                   subtitle: model.recall(for: product.code) != nil ? "⚠️ Produit rappelé" : nil)
+                                   subtitle: model.recall(for: product.code) != nil ? "Produit rappelé" : nil)
                     }
                     .accessibilityIdentifier("recentProduct")
                 }
             }
         }
 
-        Section {
-            if recentLoading && recent.isEmpty {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Chargement…").foregroundStyle(.secondary)
-                }
-            } else if recent.isEmpty {
-                Text(model.referenceLocation == nil
-                     ? "Activez la localisation pour voir les prix autour de vous."
-                     : "Aucun prix relevé récemment dans votre zone.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(recent) { obs in
-                NavigationLink(value: obs.product) {
-                    ObservationRow(obs: obs, showStore: true, distance: obs.distance(from: model.referenceLocation))
+        recallsSection
+
+        if !recent.isEmpty {
+            Section("Derniers prix relevés près de vous") {
+                ForEach(recent.prefix(10)) { obs in
+                    NavigationLink(value: obs.product) {
+                        ObservationRow(obs: obs, showStore: true, distance: obs.distance(from: model.referenceLocation))
+                    }
                 }
             }
-        } header: {
-            Text("Derniers prix relevés autour de vous")
         }
     }
 
@@ -219,7 +190,7 @@ struct SearchView: View {
         if trimmedQuery.isBarcodeLike {
             Section {
                 NavigationLink(value: Product(code: trimmedQuery, name: trimmedQuery)) {
-                    Label("Comparer le code-barres \(trimmedQuery)", systemImage: "barcode")
+                    Label("Voir le produit \(trimmedQuery)", systemImage: "barcode")
                 }
             }
         }
@@ -244,20 +215,20 @@ struct SearchView: View {
                     }
                 }
                 if let searchError {
-                    Text(searchError).foregroundStyle(.secondary)
+                    TroubleLabel(text: searchError)
                 }
                 ForEach(results.filter { model.dietAllows($0.asProduct()) }, id: \.code) { item in
                     NavigationLink(value: item.asProduct()) {
                         ProductRow(product: item.asProduct(),
-                                   subtitle: item.priceCount.map { "\($0) prix relevés" })
+                                   subtitle: item.priceCount.map { "\($0) prix relevé\($0 > 1 ? "s" : "")" })
                     }
                 }
                 if !searching && results.isEmpty && searchError == nil && trimmedQuery.count >= 2 {
-                    Text("Aucun produit avec des prix relevés ne correspond.")
+                    Text("Aucun prix relevé pour cette recherche.")
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Avec des prix relevés (Open Prices)")
+                Text("Avec des prix relevés")
             }
 
             catalogSection
@@ -296,20 +267,18 @@ struct SearchView: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text(catalogTotal > 0 ? "Tous les produits (\(catalogTotal.formatted()))" : "Tous les produits")
-        } footer: {
-            Text("Catalogue Open Food Facts. Touchez un produit pour voir les prix relevés dans les magasins autour de vous et dans chaque enseigne.")
+            Text(catalogTotal > 0 ? "Tous les produits (\(Fmt.count(catalogTotal)))" : "Tous les produits")
         }
     }
 
     /// Produits de mes relevés dont le nom correspond.
     private var localMatches: [Product] {
-        let q = trimmedQuery
+        let q = SuggestionEngine.normalize(trimmedQuery)
         guard q.count >= 2 else { return [] }
         var seen = Set<String>()
         var found: [Product] = []
         for product in model.state.myPrices.map(\.product) + model.state.shoppingList.map(\.product)
-        where !seen.contains(product.code) && product.name.localizedCaseInsensitiveContains(q) {
+        where !seen.contains(product.code) && SuggestionEngine.normalize(product.name).contains(q) {
             seen.insert(product.code)
             found.append(product)
         }
@@ -335,27 +304,20 @@ struct SearchView: View {
         searchError = nil
         try? await Task.sleep(for: .milliseconds(450))
         if Task.isCancelled { return }
-        async let pricedTask = SearchView.searchPriced(q)
+        // Les deux recherches ensemble : chacune s'affiche dès qu'elle a répondu.
         catalogHasMore = true
-        await loadMoreCatalog()
-        let priced = await pricedTask
-        if Task.isCancelled { return }
-        switch priced {
-        case .success(let found):
+        async let catalogDone: Void = loadMoreCatalog()
+        do {
+            let found = try await OpenPricesAPI.searchProducts(q)
+            if Task.isCancelled { return }
             results = found
-        case .failure(let error):
+        } catch {
+            if Task.isCancelled || error.isCancellation { return }
             results = []
             searchError = "Recherche impossible : \(error.localizedDescription)"
         }
         searching = false
-    }
-
-    private static func searchPriced(_ text: String) async -> Result<[OPProduct], Error> {
-        do {
-            return .success(try await OpenPricesAPI.searchProducts(text))
-        } catch {
-            return .failure(error)
-        }
+        await catalogDone
     }
 
     /// Page suivante du catalogue complet pour la recherche en cours.
@@ -373,13 +335,17 @@ struct SearchView: View {
         catalogHasMore = page.hasMore && !page.items.isEmpty
     }
 
+    private func loadRecentIfNeeded() async {
+        if let recentLoaded, recentLoaded.zone == model.locationKey, Date().timeIntervalSince(recentLoaded.date) < 900 { return }
+        await loadRecent()
+    }
+
     private func loadRecent() async {
         guard let ref = model.referenceLocation else {
             recent = []
             return
         }
-        recentLoading = true
-        defer { recentLoading = false }
+        let zone = model.locationKey
         do {
             let prices = try await OpenPricesAPI.recentPricesNear(lat: ref.coordinate.latitude,
                                                                   lon: ref.coordinate.longitude,
@@ -388,6 +354,7 @@ struct SearchView: View {
             recent = Array(PriceEngine.latestPerProduct(observations)
                 .sorted { $0.date > $1.date }
                 .prefix(30))
+            recentLoaded = (zone, Date())
         } catch {
             // On garde l'affichage précédent en cas d'erreur réseau.
         }
@@ -399,36 +366,28 @@ struct WatchRow: View {
     let item: WatchItem
     let currency: String
 
-    private var subtitle: String {
-        guard let store = item.bestStoreName else { return "Pas encore de prix relevé autour de vous" }
-        return Fmt.join(store, item.bestDate.map { Fmt.day($0) })
-    }
-
     var body: some View {
         HStack(spacing: 12) {
-            ProductThumb(url: item.product.imageURL, size: 44, name: item.product.name)
+            ProductThumb(url: item.product.imageURL, size: 48, name: item.product.name)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.product.name).lineLimit(2)
-                Text(subtitle)
-                    .font(.caption)
+                Text(item.bestStoreName.map { Fmt.join($0, item.bestDate.map { Fmt.day($0) }) } ?? "Pas encore de prix près de vous")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 2) {
-                if let best = item.bestPrice {
-                    Text(Fmt.price(best, currency)).font(.headline.monospacedDigit())
-                } else {
-                    Text("—").foregroundStyle(.secondary)
-                }
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(item.bestPrice.map { Fmt.price($0, currency) } ?? "—")
+                    .font(.headline.monospacedDigit())
+                    .fixedSize()
                 if item.hasNewDrop, let best = item.bestPrice, let previous = item.previousBestPrice {
-                    Label(Fmt.price(best - previous, currency), systemImage: "arrow.down")
-                        .font(.caption2.bold())
-                        .foregroundStyle(Color.brand)
+                    Pill(text: "−\(Fmt.price(previous - best, currency))", tone: .good)
                 } else if let target = item.targetPrice {
-                    Text("cible \(Fmt.price(target, currency))")
-                        .font(.caption2)
+                    Text("visé \(Fmt.price(target, currency))")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
             }
         }

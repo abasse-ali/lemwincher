@@ -1,0 +1,120 @@
+name: Captures d'écran
+
+# Tous les écrans de l'app sur simulateur (données de démonstration, Toulouse), un parcours par onglet, en même temps,
+# et les tests unitaires. À part de la publication : sur les branches lab/…, ou à la demande.
+on:
+  push:
+    branches: ["lab/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: captures-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  compiler:
+    name: Compiler
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Générer le projet Xcode
+        run: bash .github/scripts/projet.sh
+
+      - name: Compiler l'app et ses tests
+        run: |
+          set +e
+          xcodebuild build-for-testing \
+            -project Lemwincher.xcodeproj \
+            -scheme Lemwincher \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+            > build.log 2>&1
+          STATUS=$?
+          tail -n 3 build.log
+          [ $STATUS -eq 0 ] || grep -E "error:" build.log | sort -u | head -80 | tee -a "$GITHUB_STEP_SUMMARY"
+          [ $STATUS -ne 0 ] || tar -czf produits.tgz -C build-sim/Build Products
+          exit $STATUS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: produits
+          path: produits.tgz
+          retention-days: 1
+          compression-level: 0
+
+  parcours:
+    name: ${{ matrix.nom }}
+    needs: compiler
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - nom: unitaires
+            tests: LemwincherTests
+          - nom: accueil
+            tests: LemwincherUITests/LemwincherUITests/testOnboarding LemwincherUITests/LemwincherUITests/testNewVersionNotice LemwincherUITests/LemwincherUITests/testSettings
+          - nom: autour
+            tests: LemwincherUITests/LemwincherUITests/testAround
+          - nom: produits
+            tests: LemwincherUITests/LemwincherUITests/testProducts
+          - nom: liste
+            tests: LemwincherUITests/LemwincherUITests/testShoppingList LemwincherUITests/LemwincherUITests/testBudget
+          - nom: recettes
+            tests: LemwincherUITests/LemwincherUITests/testRecipes
+          - nom: site
+            tests: LemwincherUITests/LemwincherUITests/testSiteCapture
+          - nom: clair
+            apparence: light
+            tests: LemwincherUITests/LemwincherUITests/testNewVersionNotice LemwincherUITests/LemwincherUITests/testProducts LemwincherUITests/LemwincherUITests/testBudget
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: produits
+
+      - name: Démarrer un simulateur iPhone
+        id: sim
+        run: echo "udid=$(bash .github/scripts/simulateur.sh ${{ matrix.apparence || 'dark' }})" >> "$GITHUB_OUTPUT"
+
+      - name: Lancer
+        run: |
+          set +e
+          tar -xzf produits.tgz
+          ONLY=()
+          for test in ${{ matrix.tests }}; do ONLY+=("-only-testing:$test"); done
+          # Simulateur à peine démarré, parfois trop lent pour lancer les tests : aucun n'a tourné, on recommence.
+          for essai in 1 2 3; do
+            xcodebuild test-without-building \
+              -xctestrun "$(ls Products/*.xctestrun | head -1)" \
+              -destination "id=${{ steps.sim.outputs.udid }}" \
+              "${ONLY[@]}" > tests.log 2>&1
+            STATUS=$?
+            grep -q "failed to initialize for UI testing" tests.log || break
+            echo "Essai $essai : simulateur pas prêt"
+          done
+          grep -E "Executed [0-9]+ tests" tests.log | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          [ $STATUS -eq 0 ] || grep -E "error:|Test Case .*failed" tests.log | sort -u | head -80 | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p captures
+          cp "$HOME"/lemwincher-screenshots/* captures/ 2>/dev/null
+          cp tests.log captures/
+          exit $STATUS
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: captures-${{ matrix.nom }}
+          path: captures
+          if-no-files-found: ignore

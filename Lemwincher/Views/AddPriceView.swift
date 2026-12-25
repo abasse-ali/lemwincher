@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Formulaire pour relever un prix en magasin (avec détection du magasin et mode « à la chaîne »).
+/// Noter un prix en magasin : on scanne ou on photographie, le magasin est trouvé tout seul, puis on enchaîne.
 struct AddPriceView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -75,110 +75,106 @@ struct AddPriceView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if savedCount > 0 {
-                    Section {
-                        Label("\(savedCount) prix enregistré\(savedCount > 1 ? "s" : "") — au suivant !",
-                              systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(Color.brand)
+                Section {
+                    HStack(spacing: 12) {
+                        Button {
+                            showScanner = true
+                        } label: {
+                            ActionTileLabel(title: "Scanner le produit", systemImage: "barcode.viewfinder")
+                        }
+                        Button {
+                            showCamera = true
+                        } label: {
+                            ActionTileLabel(title: photo == nil ? "Photo de l'étiquette" : "Reprendre la photo",
+                                            systemImage: "camera.viewfinder")
+                        }
+                    }
+                    .buttonStyle(PressStyle())
+                    .clearListRow(top: 0, bottom: 0)
+                } footer: {
+                    if savedCount > 0 {
+                        Text("\(savedCount) prix enregistré\(savedCount > 1 ? "s" : ""). Au suivant !")
                     }
                 }
 
                 Section {
-                    HStack {
-                        TextField("Code-barres (facultatif)", text: $barcode)
-                            .keyboardType(.numberPad)
-                        if lookingUp {
-                            ProgressView()
+                    HStack(spacing: 12) {
+                        if let image = details?.imageURL {
+                            ProductThumb(url: image, size: 48, name: name)
                         }
-                        Button {
-                            showScanner = true
-                        } label: {
-                            Image(systemName: "barcode.viewfinder").font(.title3)
-                        }
-                        .buttonStyle(.borderless)
+                        TextField("Nom du produit", text: $name, axis: .vertical)
+                            .lineLimit(1...3)
+                        if lookingUp { ProgressView() }
                     }
-                    TextField("Nom du produit", text: $name)
                     TextField("Marque (facultatif)", text: $brand)
+                    TextField("Code-barres (facultatif)", text: $barcode)
+                        .keyboardType(.numberPad)
                 } header: {
                     Text("Produit")
                 } footer: {
-                    Text("Sans code-barres (fruits, légumes, vrac…), donnez toujours le même nom au produit pour pouvoir le comparer.")
+                    if barcode.trimmed.isEmpty && !name.trimmed.isEmpty {
+                        Text("Sans code-barres, redonnez-lui toujours le même nom : c'est ce qui permet de le comparer.")
+                    }
+                }
+
+                Section {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        TextField("0,00", text: $priceText)
+                            .keyboardType(.decimalPad)
+                            .font(.largeTitle.bold())
+                        if reading { ProgressView() }
+                        Text(Fmt.symbol(model.settings.currency))
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Toggle("En promotion", isOn: $isDiscounted)
+                } header: {
+                    Text("Prix")
+                } footer: {
+                    if let readMessage { Text(readMessage) }
                 }
 
                 Section {
                     if storeChoices.isEmpty {
-                        Text("Aucun magasin chargé. Ouvrez d'abord l'onglet « Autour de moi ».")
+                        Text("Aucun magasin connu : ouvrez d'abord l'onglet « Autour de moi ».")
                             .foregroundStyle(.secondary)
                     } else {
                         Picker("Magasin", selection: $storeID) {
-                            Text("Choisir…").tag("")
+                            Text("Choisir").tag("")
                             ForEach(storeChoices) { store in
                                 Text(storeLabel(store)).tag(store.id)
                             }
                         }
                         .pickerStyle(.navigationLink)
                     }
-                } header: {
-                    Text("Magasin")
+                    DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: .date)
                 } footer: {
-                    if storeAutoDetected, let store = selectedStore {
-                        Label("Vous êtes chez \(store.name) : magasin choisi automatiquement.", systemImage: "location.fill")
+                    if storeAutoDetected && selectedStore != nil {
+                        Text("Choisi d'après votre position.")
                     }
                 }
 
-                Section {
-                    HStack {
-                        TextField("0,00", text: $priceText)
-                            .keyboardType(.decimalPad)
-                            .font(.title2.monospacedDigit())
-                        Text(model.settings.currency).foregroundStyle(.secondary)
-                    }
-                    Button {
-                        showCamera = true
-                    } label: {
-                        HStack {
-                            Label(photo == nil ? "Lire le prix sur l'étiquette" : "Reprendre la photo de l'étiquette",
-                                  systemImage: "camera.viewfinder")
-                            Spacer()
-                            if reading {
-                                ProgressView()
-                            } else if let photo {
-                                Image(uiImage: photo)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 36, height: 36)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                            }
-                        }
-                    }
-                    Toggle("Prix en promotion", isOn: $isDiscounted)
-                    DatePicker("Date du relevé", selection: $date, in: ...Date(), displayedComponents: .date)
-                } header: {
-                    Text("Prix")
-                } footer: {
-                    if let readMessage {
-                        Text(readMessage)
-                    } else {
-                        Text("Photographiez l'étiquette : le prix (et le code-barres s'il y figure) est lu automatiquement, sur l'iPhone.")
+                if model.account.isLoggedIn {
+                    Section {
+                        Toggle("Partager sur Open Prices", isOn: $shareOnOpenPrices)
+                            .disabled(!shareAvailable)
+                    } footer: {
+                        Text(shareHint)
                     }
                 }
-
-                shareSection
 
                 Section {
                     Button {
                         save(continueAfter: true)
                     } label: {
-                        Label("Enregistrer et relever le suivant", systemImage: "barcode.viewfinder")
-                            .frame(maxWidth: .infinity)
+                        WideLabel(title: "Enregistrer et passer au suivant")
                     }
-                    .buttonStyle(.glassProminent)
+                    .primaryButton()
                     .disabled(!canSave)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
+                    .clearListRow(top: 0, bottom: 0)
                 }
             }
-            .navigationTitle("Relever un prix")
+            .navigationTitle("Noter un prix")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -189,19 +185,7 @@ struct AddPriceView: View {
                         .disabled(!canSave)
                 }
             }
-            .overlay {
-                if saving {
-                    ZStack {
-                        Color.black.opacity(0.25).ignoresSafeArea()
-                        VStack(spacing: 12) {
-                            ProgressView()
-                            Text("Envoi à Open Prices…")
-                        }
-                        .padding(24)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                    }
-                }
-            }
+            .busy(saving ? "Envoi à Open Prices…" : nil)
             .sheet(isPresented: $showScanner) {
                 BarcodeScannerSheet { code in
                     barcode = code
@@ -231,47 +215,11 @@ struct AddPriceView: View {
         }
     }
 
-    @ViewBuilder
-    private var shareSection: some View {
-        if model.account.isLoggedIn {
-            Section {
-                Toggle("Partager sur Open Prices", isOn: $shareOnOpenPrices)
-                    .disabled(!shareAvailable)
-                if shareOnOpenPrices && shareAvailable {
-                    HStack(spacing: 12) {
-                        if let photo {
-                            Image(uiImage: photo)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 56, height: 56)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                        Button {
-                            showCamera = true
-                        } label: {
-                            Label(photo == nil ? "Photographier l'étiquette" : "Reprendre la photo",
-                                  systemImage: "camera")
-                        }
-                    }
-                }
-            } header: {
-                Text("Aider les autres")
-            } footer: {
-                if !shareAvailable {
-                    Text("Le partage nécessite un code-barres et un magasin OpenStreetMap.")
-                } else if photo == nil && shareOnOpenPrices {
-                    Text("Open Prices demande une photo de l'étiquette (ou du ticket) comme preuve du prix.")
-                } else {
-                    Text("Votre prix sera visible par tous les utilisateurs d'Open Prices près de chez vous.")
-                }
-            }
-        } else {
-            Section {
-                Text("Connectez-vous à Open Prices dans Réglages pour partager vos relevés : plus il y a de prix près de chez vous, plus la comparaison est précise.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
+    /// Ce qu'il manque pour partager, ou ce que ça change.
+    private var shareHint: String {
+        if !shareAvailable { return "Il faut un code-barres et un magasin de la carte." }
+        if photo == nil && shareOnOpenPrices { return "Photographiez l'étiquette : Open Prices la demande comme preuve du prix." }
+        return "Votre prix sera visible par tous près de chez vous."
     }
 
     private func storeLabel(_ store: Store) -> String {
@@ -320,7 +268,7 @@ struct AddPriceView: View {
 
         var found: [String] = []
         if let price = PriceTagParser.bestPrice(in: pieces) {
-            priceText = String(format: "%.2f", price).replacingOccurrences(of: ".", with: ",")
+            priceText = Fmt.amount(price)
             found.append("prix \(Fmt.price(price, model.settings.currency))")
         }
         if barcode.trimmed.isEmpty, let code = codes.first ?? PriceTagParser.barcode(in: pieces) {
@@ -328,7 +276,7 @@ struct AddPriceView: View {
             found.append("code-barres")
         }
         readMessage = found.isEmpty
-            ? "Prix non reconnu sur la photo : tapez-le. La photo servira de preuve si vous partagez le prix."
+            ? "Prix illisible sur la photo : tapez-le."
             : "Lu sur l'étiquette : " + found.joined(separator: " et ") + ". Vérifiez avant d'enregistrer."
     }
 

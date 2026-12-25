@@ -5,8 +5,8 @@ enum APIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .status(401, _), .status(403, _):
-            return "Session expirée ou identifiants refusés. Reconnectez-vous à Open Prices dans Réglages."
+        case .status(let code, _) where code == 401 || code == 403:
+            return "Le service a refusé la demande (\(code))."
         case .status(429, _):
             return "Trop de requêtes, réessayez dans un instant."
         case .status(let code, _) where code >= 500:
@@ -112,6 +112,11 @@ struct Lossy<Value: Decodable>: Decodable {
 
 /// Lecture tolérante des champs JSON (un champ mal typé devient nil au lieu de tout faire échouer).
 extension KeyedDecodingContainer {
+    /// Les éléments lisibles d'une liste : un seul mal formé ne fait pas perdre les autres.
+    func readable<Value: Decodable>(_ key: Key) -> [Value] {
+        ((try? decode([Lossy<Value>].self, forKey: key)) ?? []).compactMap(\.value)
+    }
+
     func lossyString(_ key: Key) -> String? {
         if let value = try? decodeIfPresent(String.self, forKey: key) { return value }
         if let value = try? decodeIfPresent(Int.self, forKey: key) { return String(value) }

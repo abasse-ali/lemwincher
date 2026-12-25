@@ -36,8 +36,10 @@ struct Store: Identifiable, Codable, Hashable {
     /// Horaires interprétés (nil si inconnus ou dans un format non géré).
     var hours: OpeningHours? {
         guard let openingHours else { return nil }
-        return OpeningHours(openingHours)
+        return Self.readHours.value(for: openingHours) { OpeningHours(openingHours) }
     }
+
+    private static let readHours = Memo<OpeningHours?>()
 
     var phoneURL: URL? {
         guard let phone = phone?.nilIfBlank else { return nil }
@@ -118,6 +120,11 @@ struct Product: Identifiable, Codable, Hashable {
 
     static func custom(named name: String) -> Product {
         Product(code: customCode(for: name), name: name.trimmed)
+    }
+
+    /// La marque écrite en grand sur l'emballage : « Délisse, Marque Repère, Scamark » → « Délisse ».
+    static func mainBrand(_ brands: String?) -> String? {
+        brands?.split(separator: ",").lazy.compactMap { String($0).trimmed.nilIfBlank }.first
     }
 
     /// Même nom (sans tenir compte des majuscules/accents) => même produit.
@@ -315,7 +322,7 @@ struct AppSettings: Codable, Hashable {
         currency = (try? c.decode(String.self, forKey: .currency)) ?? AppSettings.defaultCurrency
         supermarketsOnly = (try? c.decode(Bool.self, forKey: .supermarketsOnly)) ?? true
         favoritesOnly = (try? c.decode(Bool.self, forKey: .favoritesOnly)) ?? false
-        favoriteStores = (try? c.decode([Store].self, forKey: .favoriteStores)) ?? []
+        favoriteStores = c.readable(.favoriteStores)
         fuelType = (try? c.decode(FuelType.self, forKey: .fuelType)) ?? .gazole
         hasSeenOnboarding = (try? c.decode(Bool.self, forKey: .hasSeenOnboarding)) ?? false
         openNowOnly = (try? c.decode(Bool.self, forKey: .openNowOnly)) ?? false
@@ -358,6 +365,8 @@ struct PersistedState: Codable, Equatable {
     var favoriteRecipes: [String] = []
     /// Menu de la semaine (identifiants des recettes, dans l'ordre des jours).
     var weekMenu: [String] = []
+    /// Premier jour de ce menu.
+    var weekMenuStart: Date? = nil
     /// Rayons des sites d'enseignes gardés en mémoire, relus automatiquement.
     var trackedPages: [TrackedPage] = []
     /// Produits notés à la main dans « Comparer » (vus en magasin).
@@ -372,17 +381,18 @@ struct PersistedState: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         settings = (try? c.decode(AppSettings.self, forKey: .settings)) ?? AppSettings()
-        myPrices = (try? c.decode([MyPrice].self, forKey: .myPrices)) ?? []
-        shoppingList = (try? c.decode([ShoppingItem].self, forKey: .shoppingList)) ?? []
-        recentProducts = (try? c.decode([Product].self, forKey: .recentProducts)) ?? []
-        watchlist = (try? c.decode([WatchItem].self, forKey: .watchlist)) ?? []
-        expenses = ((try? c.decode([Lossy<Expense>].self, forKey: .expenses)) ?? []).compactMap(\.value)
-        favoriteRecipes = (try? c.decode([String].self, forKey: .favoriteRecipes)) ?? []
-        weekMenu = (try? c.decode([String].self, forKey: .weekMenu)) ?? []
-        trackedPages = ((try? c.decode([Lossy<TrackedPage>].self, forKey: .trackedPages)) ?? []).compactMap(\.value)
-        compareEntries = ((try? c.decode([Lossy<ManualCompareEntry>].self, forKey: .compareEntries)) ?? []).compactMap(\.value)
-        myRecipes = ((try? c.decode([Lossy<MyRecipe>].self, forKey: .myRecipes)) ?? []).compactMap(\.value)
-        sitePages = ((try? c.decode([Lossy<StoreSitePage>].self, forKey: .sitePages)) ?? []).compactMap(\.value)
+        myPrices = c.readable(.myPrices)
+        shoppingList = c.readable(.shoppingList)
+        recentProducts = c.readable(.recentProducts)
+        watchlist = c.readable(.watchlist)
+        expenses = c.readable(.expenses)
+        favoriteRecipes = c.readable(.favoriteRecipes)
+        weekMenu = c.readable(.weekMenu)
+        weekMenuStart = try? c.decode(Date.self, forKey: .weekMenuStart)
+        trackedPages = c.readable(.trackedPages)
+        compareEntries = c.readable(.compareEntries)
+        myRecipes = c.readable(.myRecipes)
+        sitePages = c.readable(.sitePages)
     }
 }
 

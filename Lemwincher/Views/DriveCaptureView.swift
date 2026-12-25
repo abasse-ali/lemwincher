@@ -70,10 +70,16 @@ final class CaptureSession: NSObject, ObservableObject, WKScriptMessageHandler, 
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        finishLoad(false)
+        loadFailed(error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        loadFailed(error)
+    }
+
+    /// Un site qui redirige annule son premier chargement : ce n'est pas un échec, la bonne page arrive.
+    private func loadFailed(_ error: Error) {
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
         finishLoad(false)
     }
 
@@ -237,47 +243,19 @@ struct DriveCaptureView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 siteBar
-                if let resumed {
-                    // Le site rouvert là où l'on était pour ce magasin (son drive, son rayon).
-                    HStack(spacing: 8) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .foregroundStyle(Color.brand)
-                        Text("\(resumed.store.name) : \(resumed.displayTitle)")
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Button("Accueil du site") { loadSiteHome() }
-                            .font(.caption.weight(.semibold))
-                            .accessibilityIdentifier("siteHome")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color(.secondarySystemBackground))
-                } else if site.choosesStore {
-                    // Drives (Leclerc, Carrefour, Auchan, Intermarché, U…) : pas de prix tant qu'aucun magasin n'est choisi.
-                    Label("Choisissez d'abord votre magasin sur le site (une seule fois) : ses prix s'affichent ensuite.",
-                          systemImage: "storefront")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color(.secondarySystemBackground))
-                }
+                hint
                 WebView(webView: session.webView)
                     .overlay(alignment: .bottom) {
-                        if session.running { progressCard }
+                        if session.running {
+                            progressCard
+                        } else if let message {
+                            troubleCard(message)
+                        }
                     }
-                if let message {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(Color.white)
-                        .padding(10)
-                        .frame(maxWidth: .infinity)
-                        .background(Color.orange)
-                }
+                    .animation(.snappy, value: session.running)
+                    .animation(.snappy, value: message)
             }
+            .background(Look.ground)
             .navigationTitle(site.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -302,45 +280,29 @@ struct DriveCaptureView: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Text(site.name).font(.headline).lineLimit(1)
-                            Image(systemName: "chevron.down.circle.fill")
-                                .font(.subheadline)
+                            Image(systemName: "chevron.down")
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         }
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color.primary)
                     }
                     .accessibilityIdentifier("sitePicker")
                 }
                 ToolbarItemGroup(placement: .bottomBar) {
-                    Button {
-                        session.webView.goBack()
-                    } label: {
-                        Image(systemName: "chevron.backward")
-                    }
-                    .accessibilityLabel("Page précédente")
-                    Button {
-                        session.webView.goForward()
-                    } label: {
-                        Image(systemName: "chevron.forward")
-                    }
-                    .accessibilityLabel("Page suivante")
-                    Spacer()
-                    Button {
-                        session.webView.reload()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("Recharger")
-                    Spacer()
-                    Button {
-                        capture()
-                    } label: {
-                        Label("Capturer les prix de la page", systemImage: "text.viewfinder")
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(session.running)
+                    Button("Page précédente", systemImage: "chevron.backward") { session.webView.goBack() }
+                    Button("Page suivante", systemImage: "chevron.forward") { session.webView.goForward() }
+                    Button("Recharger", systemImage: "arrow.clockwise") { session.webView.reload() }
+                }
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Lire les prix", systemImage: "text.viewfinder", action: capture)
+                        .labelStyle(.titleAndIcon)
+                        .buttonStyle(.glassProminent)
+                        .tint(Color.brandFill)
+                        .disabled(session.running)
+                        .accessibilityIdentifier("capturePrices")
                 }
             }
             .sheet(item: $review) { batch in
@@ -405,27 +367,67 @@ struct DriveCaptureView: View {
         session.webView.load(URLRequest(url: url))
     }
 
+    /// Sous les enseignes : la page reprise, ou ce qu'il faut faire d'abord sur ce site.
+    @ViewBuilder
+    private var hint: some View {
+        if let resumed {
+            // Le site rouvert là où l'on était pour ce magasin (son drive, son rayon).
+            HStack(spacing: 8) {
+                InlineLabel("\(resumed.store.name) · \(resumed.displayTitle)", systemImage: "clock")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("Accueil du site") { loadSiteHome() }
+                    .fontWeight(.medium)
+                    .accessibilityIdentifier("siteHome")
+            }
+            .font(.footnote)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        } else if site.choosesStore {
+            // Drives (Leclerc, Carrefour, Auchan, Intermarché, U…) : pas de prix tant qu'aucun magasin n'est choisi.
+            InlineLabel("Choisissez d'abord votre magasin sur le site.", systemImage: "storefront")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+        }
+    }
+
     /// Pendant la lecture : nombre de produits déjà lus, et « Arrêter » pour vérifier ce qui est lu.
     private var progressCard: some View {
         HStack(spacing: 12) {
             ProgressView()
             VStack(alignment: .leading, spacing: 2) {
-                Text("Lecture de tous les produits…")
-                    .font(.subheadline.weight(.semibold))
+                Text("Lecture des prix…")
+                    .font(.headline)
                 Text(session.count == 1 ? "1 produit lu" : "\(session.count) produits lus")
-                    .font(.caption.monospacedDigit())
+                    .font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
             }
             Spacer(minLength: 8)
             Button("Arrêter") { session.stop() }
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("stopCapture")
         }
-        .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+        .padding(16)
+        .glassEffect(.regular, in: .rect(cornerRadius: Look.corner))
         .padding(12)
-        .accessibilityIdentifier("captureProgress")
+    }
+
+    /// Rien de lisible sur la page : quoi faire.
+    private func troubleCard(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            TroubleLabel(text: text)
+            Spacer(minLength: 0)
+            CrossButton(title: "Fermer ce message") { message = nil }
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .glassEffect(.regular, in: .rect(cornerRadius: Look.corner))
+        .padding(12)
     }
 
     private var siteBar: some View {
@@ -433,23 +435,12 @@ struct DriveCaptureView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(sites) { item in
-                        Button {
-                            site = item
-                        } label: {
-                            Text(item.name)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(item == site ? Color.brand : Color(.tertiarySystemFill), in: Capsule())
-                                .foregroundStyle(item == site ? Color.white : Color.primary)
-                        }
-                        .buttonStyle(.plain)
-                        .id(item.id)
-                        .accessibilityIdentifier("site-\(item.id)")
+                        Chip(title: item.name, selected: item == site) { site = item }
+                            .id(item.id)
+                            .accessibilityIdentifier("site-\(item.id)")
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 8)
             }
             // L'enseigne choisie reste visible (Aldi est en bout de barre).
@@ -457,9 +448,7 @@ struct DriveCaptureView: View {
             .onChange(of: site) { _, new in
                 withAnimation { proxy.scrollTo(new.id, anchor: .center) }
             }
-            .accessibilityIdentifier("siteBar")
         }
-        .background(.bar)
     }
 
     /// Recherche du produit sur le site choisi (ou ses rayons / son accueil si rien n'est cherché).
@@ -499,7 +488,9 @@ struct DriveCaptureView: View {
                          details: withoutPrice.isEmpty ? page : page + "\nSans prix : " + withoutPrice.joined(separator: ", "))
             }
             if found.isEmpty {
-                message = "Aucun prix lisible sur cette page. Ouvrez un rayon ou une recherche (choisissez votre magasin si le site le demande), puis réessayez."
+                message = site.choosesStore
+                    ? "Aucun prix sur cette page. Choisissez votre magasin sur le site, ouvrez un rayon, puis réessayez."
+                    : "Aucun prix sur cette page. Ouvrez un rayon ou une recherche, puis réessayez."
             } else {
                 review = CaptureBatch(items: found, site: site, store: siteStore, withoutPrice: withoutPrice,
                                       pageURL: session.webView.url, pageTitle: session.webView.title)
@@ -544,7 +535,16 @@ struct CaptureReviewView: View {
     private var selectedStore: Store? { storeChoices.first { $0.id == storeID } }
     private var includedCount: Int { items.filter(\.include).count }
 
+    private func matchesFilter(_ item: CapturedPrice) -> Bool {
+        let text = filter.trimmed
+        return text.isEmpty || item.name.localizedCaseInsensitiveContains(text)
+            || (item.brand ?? "").localizedCaseInsensitiveContains(text)
+    }
+
     var body: some View {
+        let shown = $items.filter { matchesFilter($0.wrappedValue) }
+        let allIncluded = shown.allSatisfy(\.wrappedValue.include)
+
         NavigationStack {
             Form {
                 Section {
@@ -555,99 +555,48 @@ struct CaptureReviewView: View {
                         }
                     }
                     .pickerStyle(.navigationLink)
-                } header: {
-                    Text("Ces prix sont ceux de quel magasin ?")
                 } footer: {
-                    if site.choosesStore {
-                        Text("Choisissez le magasin sélectionné sur le site \(site.name). Les prix en ligne peuvent différer légèrement de ceux en rayon.")
-                    } else {
-                        Text("Le site \(site.name) affiche les prix de l'enseigne, sans choix de magasin : indiquez celui où vous faites vos courses. Les prix en rayon peuvent différer légèrement.")
-                    }
+                    Text(site.choosesStore ? "Le magasin choisi sur le site. En rayon, les prix peuvent être un peu différents."
+                                           : "Celui où vous faites vos courses. En rayon, les prix peuvent être un peu différents.")
                 }
 
                 if pageURL != nil {
                     Section {
-                        Toggle(isOn: $track) {
-                            Label("Garder ce rayon et le mettre à jour automatiquement", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .tint(Color.brand)
-                        .accessibilityIdentifier("trackPage")
+                        Toggle("Garder ce rayon à jour", isOn: $track)
+                            .tint(Color.brandFill)
+                            .accessibilityIdentifier("trackPage")
                     } footer: {
-                        Text("Ses produits restent dans « Mes rayons en ligne » (onglet Produits) ; leurs prix sont relus à l'ouverture de l'app, au plus toutes les 12 h, et vous êtes prévenu des baisses.")
+                        Text("Ses prix sont relus quand vous ouvrez l'app, et vous êtes prévenu des baisses.")
                     }
                 }
 
                 Section {
-                    ForEach($items) { $item in
-                        if filter.trimmed.isEmpty || item.name.localizedCaseInsensitiveContains(filter.trimmed)
-                            || (item.brand ?? "").localizedCaseInsensitiveContains(filter.trimmed) {
-                        HStack(spacing: 10) {
-                            Button {
-                                item.include.toggle()
-                            } label: {
-                                Image(systemName: item.include ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(item.include ? Color.brand : Color.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            ProductThumb(url: item.image, size: 36, name: item.name)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name).font(.subheadline).lineLimit(2)
-                                let details = Fmt.join(item.brand, item.quantity)
-                                if !details.isEmpty {
-                                    Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                if let gtin = item.gtin, gtin.filter(\.isNumber).isBarcodeLike {
-                                    Label(gtin, systemImage: "barcode").font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            VStack(alignment: .trailing, spacing: 2) {
-                                if item.promo {
-                                    PromoBadge()
-                                }
-                                Text(Fmt.price(item.price, model.settings.currency))
-                                    .font(.subheadline.bold().monospacedDigit())
-                                    .foregroundStyle(item.promo ? Color.pink : Color.primary)
-                                if let old = item.oldPrice {
-                                    Text(Fmt.price(old, model.settings.currency))
-                                        .font(.caption2.monospacedDigit())
-                                        .strikethrough()
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .fixedSize()
-                        }
-                        }
+                    ForEach(shown) { item in
+                        CapturedPriceRow(item: item, currency: model.settings.currency)
                     }
                 } header: {
                     HStack {
-                        Text("\(includedCount)/\(items.count) prix lus sur \(site.name)")
+                        Text("\(includedCount) prix sur \(items.count)")
                         Spacer()
-                        Button(includedCount == items.count ? "Tout décocher" : "Tout cocher") {
-                            let include = includedCount != items.count
-                            for index in items.indices { items[index].include = include }
+                        Button(allIncluded ? "Tout décocher" : "Tout cocher") {
+                            for item in shown { item.wrappedValue.include = !allIncluded }
                         }
-                        .font(.caption.weight(.semibold))
+                        .font(.subheadline)
                         .textCase(nil)
                     }
                 } footer: {
-                    Text("Décochez ce qui ne correspond pas. Les prix sont ajoutés à « Mes prix » pour votre usage personnel ; ils ne sont pas partagés sur Open Prices.")
+                    Text("Ces prix restent dans l'app : ils ne sont pas partagés.")
                 }
 
                 if !withoutPrice.isEmpty {
-                    Section {
-                        ForEach(withoutPrice, id: \.self) { name in
-                            Label(DriveCaptureParser.sentenceCase(name), systemImage: "tag.slash")
-                                .foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text("Sans prix sur le site (\(withoutPrice.count))")
-                    } footer: {
-                        Text("Ces produits sont affichés sans prix sur la page (indisponibles, ou prix donné seulement en magasin) : ils ne peuvent pas être ajoutés.")
+                    Section("Sans prix sur le site") {
+                        Text(withoutPrice.map(DriveCaptureParser.sentenceCase).joined(separator: ", "))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .navigationTitle("Prix capturés")
+            .navigationTitle("Prix lus")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic),
                         prompt: "Filtrer les produits lus")
@@ -677,6 +626,53 @@ struct CaptureReviewView: View {
         model.recordCapture(items, site: site, store: store, pageURL: pageURL, pageTitle: pageTitle, track: track)
         dismiss()
         onSaved()
+    }
+}
+
+/// Un prix lu sur le site : toucher la ligne le garde ou l'écarte.
+private struct CapturedPriceRow: View {
+    @Binding var item: CapturedPrice
+    let currency: String
+
+    var body: some View {
+        Button {
+            item.include.toggle()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: item.include ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(item.include ? Color.brand : Color.secondary)
+                ProductThumb(url: item.image, size: 44, name: item.name)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name)
+                        .font(.subheadline)
+                        .lineLimit(2)
+                    let details = Fmt.join(item.brand, item.quantity)
+                    if !details.isEmpty {
+                        Text(details)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if item.promo { PromoBadge() }
+                }
+                Spacer(minLength: 6)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(Fmt.price(item.price, currency))
+                        .font(.headline.monospacedDigit())
+                    if let old = item.oldPrice {
+                        Text(Fmt.price(old, currency))
+                            .font(.footnote.monospacedDigit())
+                            .strikethrough()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize()
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(item.include ? .isSelected : [])
     }
 }
 

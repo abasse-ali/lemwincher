@@ -1,17 +1,34 @@
 import SwiftUI
 
-// MARK: - Identité visuelle : couleurs, logo, enseignes
+// MARK: - Apparence commune
+
+/// L'apparence de l'app, la même que celle de « Mes Applis » : les fonds de l'iPhone, des cartes unies et une seule
+/// couleur, le vert de Lemwincher (ce qu'on peut toucher, et le moins cher). Le rouge est réservé à ce qui ne va
+/// pas : budget dépassé, produit rappelé, erreur, suppression. Les autres couleurs viennent des photos et des logos.
+enum Look {
+    static let corner: CGFloat = 24
+    static let ground = Color(.systemGroupedBackground)
+    static let surface = Color(.secondarySystemGroupedBackground)
+    static let fill = Color(.tertiarySystemFill)
+}
 
 extension Color {
-    /// Vert Lemwincher (catalogue d'images : plus lumineux en mode sombre).
+    /// Vert Lemwincher (catalogue d'images : plus lumineux en mode sombre), pour les textes et les icônes.
     static let brand = Color("Brand")
-    /// Jaune citron du logo (pastilles, favoris).
-    static let lemon = Color("Lemon")
+    /// Le même vert, plus soutenu : fond des boutons et des puces choisies, où un texte blanc reste lisible.
+    static let brandFill = Color(red: 0.090, green: 0.600, blue: 0.310)
+}
 
-    /// Couleur d'une enseigne (Leclerc bleu, Auchan rouge…).
-    init(chain style: ChainStyle) {
-        let rgb = style.rgb
-        self.init(red: rgb.red, green: rgb.green, blue: rgb.blue)
+/// Le sens d'une couleur.
+enum Tone {
+    case plain, good, alert
+
+    var color: Color {
+        switch self {
+        case .plain: return .secondary
+        case .good: return .brand
+        case .alert: return .red
+        }
     }
 }
 
@@ -26,129 +43,289 @@ extension AppAppearance {
     }
 }
 
-/// Le logo de l'app (le citron), aux coins arrondis comme sur l'écran d'accueil.
-struct BrandLogo: View {
-    var size: CGFloat = 96
+// MARK: - Cartes
 
-    var body: some View {
-        Image("Logo")
-            .resizable()
-            .interpolation(.high)
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(0.22), radius: size * 0.09, y: size * 0.05)
-            .accessibilityLabel("Lemwincher")
+extension View {
+    /// Pose le contenu sur une carte unie, large comme la page.
+    func card(padding: CGFloat = 16) -> some View {
+        self.padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Look.surface, in: .rect(cornerRadius: Look.corner))
+    }
+
+    /// Ligne de liste sans fond ni marges, pour les cartes.
+    func clearListRow(top: CGFloat = 6, bottom: CGFloat = 6) -> some View {
+        listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: top, leading: 0, bottom: bottom, trailing: 0))
+            .listRowSeparator(.hidden)
     }
 }
 
-/// Initiale d'une enseigne sur sa couleur (« E » bleu pour E.Leclerc).
-struct ChainMonogram: View {
-    let style: ChainStyle
-    var size: CGFloat = 40
+/// Une carte entière qu'on touche : elle s'enfonce un peu sous le doigt.
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Pressed(configuration: configuration)
+    }
+
+    private struct Pressed: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .contentShape(.rect)
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .opacity(isEnabled ? 1 : 0.4)
+                .animation(.snappy(duration: 0.2), value: configuration.isPressed)
+        }
+    }
+}
+
+extension View {
+    /// Un petit bouton se touche sur environ 44 points, sans paraître plus grand.
+    func easyToTap(_ margin: CGFloat = 7) -> some View {
+        contentShape(Rectangle().inset(by: -margin))
+    }
+}
+
+/// Une petite icône à toucher dans une ligne.
+struct IconButton: View {
+    static let width: CGFloat = 26
+
+    let title: String
+    let systemImage: String
+    let action: () -> Void
 
     var body: some View {
-        Text(style.monogram)
-            .font(.system(size: size * (style.monogram.count > 1 ? 0.36 : 0.5), weight: .heavy))
-            .foregroundStyle(Color.white)
-            .minimumScaleFactor(0.5)
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.body.weight(.medium))
+                .frame(width: Self.width, height: 30)
+                .easyToTap(9)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Une croix discrète, mais facile à toucher.
+struct CrossButton: View {
+    let title: String
+    var filled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.footnote.weight(.bold))
+                .frame(width: filled ? 30 : 18, height: filled ? 30 : 18)
+                .background(filled ? Look.fill : Color.clear, in: .circle)
+                .easyToTap(filled ? 7 : 13)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Une action principale en carte : icône verte, titre, une ligne d'explication.
+struct ActionCard: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Image(systemName: systemImage)
+                .font(.title2.weight(.medium))
+                .foregroundStyle(Color.brand)
+                .frame(height: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(Color.primary)
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2, reservesSpace: true)
+            }
+        }
+        .card()
+    }
+}
+
+// MARK: - Textes et étiquettes
+
+/// Icône collée à son texte : dans une liste, un `Label` réserve une large colonne à son icône.
+struct InlineLabel: View {
+    let text: String
+    let systemImage: String
+    var spacing: CGFloat
+
+    init(_ text: String, systemImage: String, spacing: CGFloat = 5) {
+        self.text = text
+        self.systemImage = systemImage
+        self.spacing = spacing
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: spacing) {
+            Image(systemName: systemImage)
+                .accessibilityHidden(true)
+            Text(text)
+        }
+    }
+}
+
+/// Petite étiquette : « Promo », « −13 % ».
+struct Pill: View {
+    let text: String
+    var tone: Tone = .plain
+
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(tone == .plain ? Look.fill : tone.color.opacity(0.16), in: .capsule)
+            .foregroundStyle(tone.color)
+    }
+}
+
+/// Icône sur un carré gris arrondi (début d'une ligne).
+struct IconTile: View {
+    let systemImage: String
+    var size: CGFloat = 40
+    var tone: Tone = .good
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: size * 0.42, weight: .medium))
+            .foregroundStyle(tone.color)
             .frame(width: size, height: size)
-            .background(Color(chain: style).gradient)
+            .background(Look.fill, in: .rect(cornerRadius: size * 0.28))
             .accessibilityHidden(true)
     }
 }
 
-// MARK: - Design « Liquid Glass » (iOS 26)
-
-/// Fond maillé aux couleurs de Lemwincher (verts et touche de citron), pour les cartes « héros ».
-struct BrandMesh: View {
-    /// Couleur dominante (vert par défaut ; orange ou rouge quand le budget déborde).
-    var tint: Color = .brand
-    @Environment(\.colorScheme) private var scheme
+/// Rang dans un classement : le premier est vert.
+struct RankDisc: View {
+    let rank: Int
+    var best = false
 
     var body: some View {
-        let dark = scheme == .dark
-        let deep = tint.mix(with: .black, by: dark ? 0.68 : 0.42)
-        MeshGradient(
-            width: 3, height: 3,
-            points: [
-                [0, 0], [0.55, 0], [1, 0],
-                [0, 0.5], [0.62, 0.42], [1, 0.55],
-                [0, 1], [0.45, 1], [1, 1],
-            ],
-            colors: [
-                deep, tint.opacity(0.95), tint,
-                tint.opacity(0.9), tint, Color.lemon.opacity(dark ? 0.55 : 0.7),
-                deep, deep.opacity(0.9), tint.opacity(0.85),
-            ]
-        )
+        Circle()
+            .fill(best ? Color.brandFill : Look.fill)
+            .frame(width: 26, height: 26)
+            // Par-dessus, comme `RemotePhoto` : ce n'est pas le texte de la ligne.
+            .overlay {
+                Text("\(rank)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(best ? Color.white : Color.secondary)
+            }
+            // À côté d'un texte sur plusieurs lignes : le rond au milieu de la première.
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
     }
 }
 
-/// Carte « héros » : fond maillé, coins très arrondis, texte blanc (budget, liste, bonnes affaires).
-struct HeroCard<Content: View>: View {
-    var tint: Color = .brand
-    @ViewBuilder var content: Content
+/// Ce qui est fait, en une barre.
+struct Track: View {
+    /// 0…1 (au-delà : pleine).
+    let value: Double
+    var tone: Tone = .good
+    var height: CGFloat = 8
 
     var body: some View {
-        content
-            .foregroundStyle(.white)
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                BrandMesh(tint: tint)
-                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Look.fill)
+                Capsule()
+                    .fill(tone.color)
+                    .frame(width: value <= 0 ? 0 : max(height, proxy.size.width * min(value, 1)))
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(.white.opacity(0.18), lineWidth: 1)
-            )
-            .shadow(color: tint.opacity(0.28), radius: 18, y: 8)
-    }
-}
-
-/// Tuile « bento » : icône sur pastille colorée, titre et sous-titre, fond de carte.
-struct BentoTile: View {
-    let title: String
-    let subtitle: String
-    let systemImage: String
-    var tint: Color = .brand
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Image(systemName: systemImage)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
-                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 128, alignment: .topLeading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .frame(height: height)
+        .accessibilityHidden(true)
     }
 }
 
-/// Puce de filtre en verre (teintée en vert quand elle est choisie).
-struct GlassChip: View {
+/// Quelque chose n'a pas marché : le seul texte d'une page avec du rouge.
+struct TroubleLabel: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+            Text(text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension View {
+    /// Un travail en cours empêche d'agir : le dit par-dessus l'écran.
+    func busy(_ text: String?) -> some View {
+        disabled(text != nil)
+            .overlay {
+                if let text {
+                    VStack(spacing: 14) {
+                        ProgressView().controlSize(.large)
+                        Text(text).font(.subheadline)
+                    }
+                    .padding(28)
+                    .glassEffect(.regular, in: .rect(cornerRadius: Look.corner))
+                    .transition(.opacity)
+                }
+            }
+            .animation(.snappy, value: text)
+    }
+}
+
+// MARK: - Boutons
+
+/// Texte (et icône) centré d'un grand bouton.
+struct WideLabel: View {
+    let title: String
+    var systemImage: String? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .accessibilityHidden(true)
+            }
+            Text(title)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .font(.headline)
+        .frame(maxWidth: .infinity, minHeight: 30)
+    }
+}
+
+extension View {
+    /// Bouton principal d'un écran : plein, vert, sur toute la largeur.
+    func primaryButton() -> some View {
+        buttonStyle(.glassProminent)
+            .tint(Color.brandFill)
+            .controlSize(.large)
+    }
+
+    /// Bouton secondaire, de la même taille.
+    func secondaryButton() -> some View {
+        buttonStyle(.glass)
+            .controlSize(.large)
+    }
+}
+
+/// Puce de filtre : verte quand elle est choisie.
+struct Chip: View {
     let title: String
     var systemImage: String? = nil
     let selected: Bool
@@ -156,40 +333,87 @@ struct GlassChip: View {
 
     var body: some View {
         Button(action: action) {
-            Group {
+            HStack(spacing: 6) {
                 if let systemImage {
-                    Label(title, systemImage: systemImage)
-                } else {
-                    Text(title)
+                    Image(systemName: systemImage)
+                        .foregroundStyle(selected ? Color.white : Color.brand)
+                        .accessibilityHidden(true)
                 }
+                Text(title)
+                    .foregroundStyle(selected ? Color.white : Color.primary)
             }
-            .labelStyle(.titleAndIcon)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(selected ? Color.white : Color.primary)
+            .font(.subheadline.weight(.medium))
+            .lineLimit(1)
             .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .frame(minHeight: 36)
+            .background(selected ? Color.brandFill : Look.surface, in: .capsule)
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .glassEffect(selected ? .regular.tint(Color.brand).interactive() : .regular.interactive(), in: Capsule())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-extension View {
-    /// Bouton principal d'un écran : verre teinté du vert Lemwincher, grande taille.
-    func primaryGlassButton() -> some View {
-        buttonStyle(.glassProminent)
-            .tint(Color.brand)
-            .controlSize(.large)
-    }
+/// Bouton d'action d'une fiche : icône au-dessus, texte court en dessous.
+struct ActionTileLabel: View {
+    let title: String
+    let systemImage: String
 
-    /// Ligne de liste sans fond ni marges (cartes héros, tuiles bento).
-    func clearListRow(top: CGFloat = 6, bottom: CGFloat = 6) -> some View {
-        listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: top, leading: 0, bottom: bottom, trailing: 0))
-            .listRowSeparator(.hidden)
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(Color.brand)
+                .frame(height: 24)
+            Text(title)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 6)
+        .background(Look.surface, in: .rect(cornerRadius: 18))
     }
 }
+
+// MARK: - Logo et enseignes
+
+/// Le logo de l'app (le citron), découpé comme sur l'écran d'accueil.
+struct BrandLogo: View {
+    var size: CGFloat = 96
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+        Image("Logo")
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+            .accessibilityLabel("Lemwincher")
+    }
+}
+
+/// Initiale d'une enseigne dont le logo manque (« E » pour E.Leclerc).
+struct ChainMonogram: View {
+    let text: String
+    var size: CGFloat = 40
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: size * (text.count > 1 ? 0.36 : 0.46), weight: .semibold))
+            .foregroundStyle(.secondary)
+            .minimumScaleFactor(0.5)
+            .frame(width: size, height: size)
+            .background(Look.fill)
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Navigation
 
 /// Espace de noms des transitions « zoom » (une carte de recette s'agrandit jusqu'à la recette).
 extension EnvironmentValues {
@@ -217,25 +441,5 @@ extension View {
         } else {
             self
         }
-    }
-}
-
-/// Bouton d'action en tuile : icône au-dessus, texte court en dessous (fiche produit).
-struct ActionTileLabel: View {
-    let title: String
-    let systemImage: String
-
-    var body: some View {
-        VStack(spacing: 4) {
-            Image(systemName: systemImage)
-                .font(.title3.weight(.semibold))
-                .frame(height: 24)
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
     }
 }

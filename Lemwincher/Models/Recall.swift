@@ -75,15 +75,19 @@ struct Recall: Identifiable, Hashable {
 
 struct RecallResponse: Decodable {
     let recalls: [Recall]
+    /// Nombre de rappels trouvés, toutes pages confondues.
+    let total: Int?
 
     private enum CodingKeys: String, CodingKey {
         case results
+        case total = "total_count"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let records = (try? c.decode([Lossy<RecallRecord>].self, forKey: .results)) ?? []
         recalls = records.compactMap { $0.value?.recall }
+        total = c.lossyInt(.total)
     }
 }
 

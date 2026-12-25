@@ -88,6 +88,15 @@ enum ValueBasis: String, CaseIterable, Identifiable, Codable {
 
     /// « au kilo », « à la pièce ».
     var phrase: String { label.lowercased() }
+
+    /// « le kilo », « la pièce ».
+    var each: String {
+        switch self {
+        case .kilo: return "le kilo"
+        case .litre: return "le litre"
+        case .piece: return "la pièce"
+        }
+    }
 }
 
 /// Un produit dont le prix est connu, à comparer.

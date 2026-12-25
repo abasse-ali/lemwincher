@@ -68,8 +68,14 @@ enum Chain {
         return nil
     }
 
+    private static let readKeys = Memo<String?>()
+
     /// Clé d'enseigne : la marque OSM si elle existe, sinon une enseigne connue reconnue dans le nom.
     static func key(brand: String?, name: String?) -> String? {
+        readKeys.value(for: "\(brand ?? "")|\(name ?? "")") { readKey(brand: brand, name: name) }
+    }
+
+    private static func readKey(brand: String?, name: String?) -> String? {
         if let brand = brand?.nilIfBlank {
             let value = canonical(normalize(brand))
             if value.isEmpty { return nil }

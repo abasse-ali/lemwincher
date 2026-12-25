@@ -1,124 +1,39 @@
 name: Build IPA
 
+# Chaque changement sur main : l'IPA et les tests en même temps, puis une version « v<numéro> » publiée avec
+# le catalogue AltStore. Les captures d'écran sont à part (captures.yml) : elles ne retardent pas la publication.
 on:
   push:
-    branches: [main, master]
+    branches: [main]
+    paths-ignore: ["**.md", "design/**", ".github/workflows/captures.yml", ".github/workflows/verifier.yml"]
   workflow_dispatch:
 
-jobs:
-  build:
-    name: Tests et IPA iPhone
-    # Mac Intel : les Mac Apple Silicon (macos-latest) de GitHub étaient saturés en novembre 2026.
-    # Si ce Mac Intel est un jour retiré par GitHub, remplacer par macos-latest.
-    runs-on: macos-15-intel
-    # Xcode 26 (SDK iOS 26) : le design « Liquid Glass » d'iOS 26 / 27 (barres et boutons en verre).
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    # Compilation (~10 min) + tests unitaires + parcours d'interface (~20 min) + IPA (~5 min) : marge pour les Mac lents.
-    timeout-minutes: 90
-    steps:
-      - name: Récupérer le code
-        uses: actions/checkout@v4
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
 
-      - name: Installer XcodeGen
-        run: brew install xcodegen
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+permissions:
+  contents: read
+
+env:
+  # Xcode 26 (SDK iOS 26) : le design « Liquid Glass » d'iOS 26 / 27 (barres et boutons en verre).
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  ipa:
+    name: IPA iPhone
+    # Mac Intel : les Mac Apple Silicon de GitHub font souvent attendre.
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Générer le projet Xcode
-        run: xcodegen generate
-
-      - name: Version de Xcode
-        run: xcodebuild -version
-
-      - name: Choisir un simulateur iPhone
-        id: sim
-        run: |
-          SDK=$(xcrun --sdk iphonesimulator --show-sdk-version)
-          UDID=$(xcrun simctl list devices available -j | python3 .github/scripts/pick_simulator.py "$SDK")
-          echo "SDK simulateur : $SDK"
-          xcrun simctl list devices available | grep "$UDID"
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
-          # L'iPhone de l'utilisateur est en mode sombre : les captures d'écran aussi.
-          xcrun simctl bootstatus "$UDID" -b || true
-          xcrun simctl ui "$UDID" appearance dark || true
-
-      - name: Compiler pour le simulateur (app + tests)
-        run: |
-          set -o pipefail
-          xcodebuild build-for-testing \
-            -project Lemwincher.xcodeproj \
-            -scheme Lemwincher \
-            -destination "id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath build-sim \
-            CODE_SIGNING_ALLOWED=NO \
-            2>&1 | tee xcodebuild-sim.log | grep -E "error:|warning: .*Lemwincher|BUILD|\*\*" || true
-          grep -q "TEST BUILD SUCCEEDED" xcodebuild-sim.log
-
-      - name: Tests unitaires
-        run: |
-          set -o pipefail
-          xcodebuild test-without-building \
-            -project Lemwincher.xcodeproj \
-            -scheme Lemwincher \
-            -destination "id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath build-sim \
-            -only-testing:LemwincherTests \
-            -resultBundlePath results/unit-tests.xcresult \
-            2>&1 | tee unit-tests.log | grep -E "Test Case .*(passed|failed)|error:|Executed" || true
-          grep -q "TEST EXECUTE SUCCEEDED" unit-tests.log
-
-      - name: Tests d'interface et captures d'écran
-        id: uitests
-        continue-on-error: true
-        timeout-minutes: 35
-        run: |
-          UDID="${{ steps.sim.outputs.udid }}"
-          xcrun simctl ui "$UDID" appearance dark || true
-          # Le simulateur de GitHub rate parfois son démarrage (« AX loaded notification ») : on le relance une fois.
-          for attempt in 1 2; do
-            rm -rf results/ui-tests.xcresult
-            xcodebuild test-without-building \
-              -project Lemwincher.xcodeproj \
-              -scheme Lemwincher \
-              -destination "id=$UDID" \
-              -derivedDataPath build-sim \
-              -only-testing:LemwincherUITests \
-              -resultBundlePath results/ui-tests.xcresult \
-              2>&1 | tee ui-tests.log | grep -E "Test Case .*(passed|failed)|error:|Executed" || true
-            if grep -q "TEST EXECUTE SUCCEEDED" ui-tests.log; then exit 0; fi
-            if ! grep -q "failed to initialize for UI testing" ui-tests.log; then exit 1; fi
-            echo "Simulateur pas prêt : redémarrage puis nouvel essai"
-            xcrun simctl shutdown "$UDID" || true
-            xcrun simctl boot "$UDID" || true
-            sleep 30
-            xcrun simctl ui "$UDID" appearance dark || true
-          done
-          exit 1
-
-      - name: Rassembler les captures d'écran
-        if: always()
-        run: |
-          mkdir -p screenshots
-          cp -R "$HOME/lemwincher-screenshots/." screenshots/ 2>/dev/null || true
-          if [ -z "$(ls -A screenshots)" ] && [ -d results/ui-tests.xcresult ]; then
-            xcrun xcresulttool export attachments --path results/ui-tests.xcresult --output-path screenshots || true
-          fi
-          ls -la screenshots
-
-      - name: Publier les captures d'écran
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: captures-ecran
-          path: screenshots
-          if-no-files-found: ignore
+        run: bash .github/scripts/projet.sh
 
       - name: Compiler l'IPA (sans signature)
         run: |
-          set -o pipefail
+          set +e
           xcodebuild \
             -project Lemwincher.xcodeproj \
             -scheme Lemwincher \
@@ -130,51 +45,100 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            build 2>&1 | tee xcodebuild.log | grep -E "error:|BUILD|\*\*" || true
-          grep -q "BUILD SUCCEEDED" xcodebuild.log
+            build > xcodebuild.log 2>&1
+          STATUS=$?
+          tail -n 3 xcodebuild.log
+          [ $STATUS -eq 0 ] || grep -E "error:" xcodebuild.log | sort -u | head -80
+          exit $STATUS
 
       - name: Créer le fichier .ipa
         run: |
           APP="build/Build/Products/Release-iphoneos/Lemwincher.app"
           test -d "$APP"
+          # Les minuteurs de la Dynamic Island.
+          test -d "$APP/PlugIns/LemwincherWidgets.appex"
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry Lemwincher.ipa Payload
           ls -lh Lemwincher.ipa
 
-      - name: Publier l'IPA
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: Lemwincher-ipa
           path: Lemwincher.ipa
           if-no-files-found: error
 
-      - name: Résumé des tests
-        if: always()
-        run: |
-          {
-            echo "## Tests"
-            for log in unit-tests.log ui-tests.log; do
-              [ -f "$log" ] || continue
-              echo "### $log"
-              echo '```'
-              grep -E "Executed [0-9]+ tests" "$log" | tail -1 || true
-              grep -E "error:|Test Case .*failed" "$log" | sort -u | head -40 || true
-              echo '```'
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Afficher les erreurs de compilation
+      - name: Journal de compilation
         if: failure()
-        run: |
-          grep -hE "error:|will be an error" xcodebuild-sim.log xcodebuild.log 2>/dev/null | sort -u | head -80 || true
-
-      - name: Journaux complets
-        if: failure() || steps.uitests.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
-          name: journaux
-          path: |
-            *.log
-            results
+          name: journal-ipa
+          path: xcodebuild.log
           if-no-files-found: ignore
+
+  tests:
+    name: Tests unitaires
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Générer le projet Xcode
+        run: bash .github/scripts/projet.sh
+
+      - name: Démarrer un simulateur iPhone
+        id: sim
+        run: echo "udid=$(bash .github/scripts/simulateur.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Compiler et tester
+        run: |
+          set +e
+          xcodebuild test \
+            -project Lemwincher.xcodeproj \
+            -scheme Lemwincher \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build-sim \
+            -only-testing:LemwincherTests \
+            CODE_SIGNING_ALLOWED=NO \
+            > tests.log 2>&1
+          STATUS=$?
+          grep -E "Executed [0-9]+ tests" tests.log | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          [ $STATUS -eq 0 ] || grep -E "error:|Test Case .*failed" tests.log | sort -u | head -80 | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $STATUS
+
+      - name: Journal des tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: journal-tests
+          path: tests.log
+          if-no-files-found: ignore
+
+  # Toujours aux mêmes adresses : releases/latest/download/Lemwincher.ipa, et altstore.json, le catalogue
+  # qu'AltStore lit pour installer la nouvelle version depuis l'iPhone. L'app compare son numéro à celui de
+  # la dernière version publiée et dit quand une plus récente est prête.
+  publier:
+    name: Publier la version
+    needs: [ipa, tests]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Lemwincher-ipa
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          VERSION=$(unzip -p Lemwincher.ipa Payload/Lemwincher.app/Info.plist \
+            | python3 -c "import plistlib, sys; print(plistlib.loads(sys.stdin.buffer.read())['CFBundleShortVersionString'])")
+          printf '%s\n' "$MESSAGE" | grep -v '^Co-Authored-By:' > notes.md
+          python3 tools/altstore.py Lemwincher.ipa "v$GITHUB_RUN_NUMBER" notes.md > altstore.json
+          gh release create "v$GITHUB_RUN_NUMBER" Lemwincher.ipa altstore.json -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Lemwincher $VERSION ($GITHUB_RUN_NUMBER)" --notes-file notes.md

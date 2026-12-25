@@ -174,8 +174,8 @@ final class ChainIndexTests: XCTestCase {
     }
 
     func testDifferenceText() {
-        XCTAssertEqual(ChainIndexEntry(key: "a", name: "A", index: 94, productCount: 5).differenceText, "-6 %")
-        XCTAssertEqual(ChainIndexEntry(key: "b", name: "B", index: 112.2, productCount: 5).differenceText, "+12 %")
+        XCTAssertEqual(ChainIndexEntry(key: "a", name: "A", index: 94, productCount: 5).differenceText, "−6\u{00A0}%")
+        XCTAssertEqual(ChainIndexEntry(key: "b", name: "B", index: 112.2, productCount: 5).differenceText, "+12\u{00A0}%")
         XCTAssertEqual(ChainIndexEntry(key: "c", name: "C", index: 100.3, productCount: 5).differenceText, "dans la moyenne")
     }
 }

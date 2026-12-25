@@ -122,6 +122,7 @@ final class RecallTests: XCTestCase {
 
     func testDecodeRecallSheet() throws {
         let response = try JSONDecoder().decode(RecallResponse.self, from: Fixtures.json(sheet))
+        XCTAssertEqual(response.total, 1, "sert à savoir s'il reste des pages à lire")
         let recall = try XCTUnwrap(response.recalls.first)
         XCTAssertEqual(recall.id, "2026-11-0112")
         XCTAssertEqual(recall.title, "Cocktail de fruits de mer 500g")

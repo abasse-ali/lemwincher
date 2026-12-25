@@ -16,8 +16,10 @@ enum Backup {
         var watched = 0
         var expenses = 0
         var recipes = 0
+        /// Rayons de sites suivis.
+        var pages = 0
 
-        var isEmpty: Bool { prices + listItems + favorites + watched + expenses + recipes == 0 }
+        var isEmpty: Bool { prices + listItems + favorites + watched + expenses + recipes + pages == 0 }
 
         var text: String {
             if isEmpty { return "Rien de nouveau : tout était déjà dans l'app." }
@@ -28,6 +30,7 @@ enum Backup {
             if watched > 0 { parts.append("\(watched) produit\(watched > 1 ? "s" : "") suivi\(watched > 1 ? "s" : "")") }
             if expenses > 0 { parts.append("\(expenses) dépense\(expenses > 1 ? "s" : "")") }
             if recipes > 0 { parts.append("\(recipes) recette\(recipes > 1 ? "s" : "")") }
+            if pages > 0 { parts.append("\(pages) rayon\(pages > 1 ? "s" : "") en ligne") }
             return "Ajouté : " + parts.joined(separator: ", ") + "."
         }
     }
@@ -98,11 +101,55 @@ enum Backup {
             recentCodes.insert(product.code)
         }
 
-        if state.settings.home == nil, let home = incoming.settings.home {
-            state.settings.home = home
-            state.settings.homeLabel = incoming.settings.homeLabel
+        let pageIDs = Set(state.trackedPages.map(\.id))
+        for page in incoming.trackedPages where !pageIDs.contains(page.id) {
+            state.trackedPages.append(page)
+            summary.pages += 1
         }
+
+        let siteIDs = Set(state.sitePages.map(\.id))
+        state.sitePages += incoming.sitePages.filter { !siteIDs.contains($0.id) }
+
+        let entryIDs = Set(state.compareEntries.map(\.id))
+        state.compareEntries += incoming.compareEntries.filter { !entryIDs.contains($0.id) }
+
+        let favoriteRecipes = Set(state.favoriteRecipes)
+        state.favoriteRecipes += incoming.favoriteRecipes.filter { !favoriteRecipes.contains($0) }
+        if state.weekMenu.isEmpty {
+            state.weekMenu = incoming.weekMenu
+            state.weekMenuStart = incoming.weekMenuStart
+        }
+
+        mergeSettings(incoming.settings, into: &state.settings)
         return summary
+    }
+
+    /// Les réglages de la sauvegarde, sauf ceux qui ont déjà été changés sur cet iPhone.
+    private static func mergeSettings(_ incoming: AppSettings, into settings: inout AppSettings) {
+        if settings.home == nil, let home = incoming.home {
+            settings.home = home
+            settings.homeLabel = incoming.homeLabel
+            settings.useHome = incoming.useHome
+        }
+        let fresh = AppSettings()
+        func take<Value: Equatable>(_ setting: WritableKeyPath<AppSettings, Value>, _ settings: inout AppSettings) {
+            if settings[keyPath: setting] == fresh[keyPath: setting] {
+                settings[keyPath: setting] = incoming[keyPath: setting]
+            }
+        }
+        take(\.radiusKm, &settings)
+        take(\.currency, &settings)
+        take(\.supermarketsOnly, &settings)
+        take(\.fuelType, &settings)
+        take(\.budgetAmount, &settings)
+        take(\.budgetStartDay, &settings)
+        take(\.budgetAlerts, &settings)
+        take(\.noPork, &settings)
+        take(\.vegetarian, &settings)
+        take(\.defaultServings, &settings)
+        take(\.readStepsAloud, &settings)
+        take(\.appearance, &settings)
+        take(\.suggestionSort, &settings)
     }
 
     /// Relevés au format CSV (séparateur « ; », lisible par Excel / Numbers en français).

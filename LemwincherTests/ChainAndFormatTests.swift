@@ -112,31 +112,34 @@ final class FormattingTests: XCTestCase {
     }
 
     func testDistance() {
-        XCTAssertEqual(Fmt.distance(234), "230 m")
-        XCTAssertEqual(Fmt.distance(1540), "1,5 km")
-        XCTAssertEqual(Fmt.distance(12_345), "12,3 km")
+        XCTAssertEqual(Fmt.distance(234), "230\u{00A0}m")
+        XCTAssertEqual(Fmt.distance(997), "1,0\u{00A0}km", "jamais « 1000 m »")
+        XCTAssertEqual(Fmt.distance(1540), "1,5\u{00A0}km")
+        XCTAssertEqual(Fmt.distance(12_345), "12,3\u{00A0}km")
+        XCTAssertEqual(Fmt.distance(640_280), "640\u{00A0}km")
     }
 
     func testJoinFuelAndPercent() {
         XCTAssertEqual(Fmt.join("a", nil, "", "b"), "a · b")
-        XCTAssertEqual(Fmt.fuel(1.849), "1,849 €")
-        XCTAssertEqual(Fmt.percent(8.4), "+8 %")
-        XCTAssertEqual(Fmt.percent(-12.6), "-13 %")
-        XCTAssertEqual(Fmt.percent(0.2), "0 %")
+        XCTAssertEqual(Fmt.fuel(1.849), "1,849\u{00A0}€")
+        XCTAssertEqual(Fmt.fuel(1.849, symbol: false), "1,849", "sur la carte, le prix tient dans son étiquette")
+        XCTAssertEqual(Fmt.percent(8.4), "+8\u{00A0}%")
+        XCTAssertEqual(Fmt.percent(-12.6), "−13\u{00A0}%")
+        XCTAssertEqual(Fmt.percent(0.2), "0\u{00A0}%")
     }
 
-    func testOldReadings() {
-        let now = Date()
-        XCTAssertFalse(Fmt.isOld(now.addingTimeInterval(-30 * 86_400), now: now))
-        XCTAssertTrue(Fmt.isOld(now.addingTimeInterval(-120 * 86_400), now: now))
-        XCTAssertFalse(Fmt.isOld(.distantPast, now: now), "date inconnue : pas qualifiée d'ancienne")
+    func testMainBrand() {
+        XCTAssertEqual(Product.mainBrand("Délisse, Marque Repère, Scamark (filiale E. Leclerc)"), "Délisse")
+        XCTAssertEqual(Product.mainBrand(" , Ferrero"), "Ferrero")
+        XCTAssertNil(Product.mainBrand("  "))
+        XCTAssertNil(Product.mainBrand(nil))
     }
 
     func testRelativeTimes() {
         let now = Date()
         XCTAssertEqual(Fmt.ago(now.addingTimeInterval(-30), now: now), "à l'instant")
-        XCTAssertEqual(Fmt.ago(now.addingTimeInterval(-25 * 60), now: now), "il y a 25 min")
-        XCTAssertEqual(Fmt.ago(now.addingTimeInterval(-3 * 3600 - 60), now: now), "il y a 3 h")
+        XCTAssertEqual(Fmt.ago(now.addingTimeInterval(-25 * 60), now: now), "il\u{00A0}y\u{00A0}a\u{00A0}25\u{00A0}min")
+        XCTAssertEqual(Fmt.ago(now.addingTimeInterval(-3 * 3600 - 60), now: now), "il\u{00A0}y\u{00A0}a\u{00A0}3\u{00A0}h")
         XCTAssertEqual(Fmt.day(.distantPast), "date inconnue")
         XCTAssertEqual(Fmt.day(Date()), "aujourd'hui")
     }

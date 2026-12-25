@@ -39,6 +39,8 @@ final class StepReader: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
 
     private func finished() {
         DispatchQueue.main.async {
+            // L'étape suivante a pu commencer entre-temps : couper le son l'interromprait.
+            guard !self.synthesizer.isSpeaking else { return }
             self.speaking = false
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }

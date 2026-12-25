@@ -1,8 +1,8 @@
 import SwiftUI
 import Charts
 
-/// Comparatif d'un produit : prix relevés autour de soi, estimation par enseigne,
-/// évolution du prix et produits similaires moins chers au kilo.
+/// Fiche d'un produit : où le trouver et à quel prix, les enseignes, l'évolution de son prix,
+/// les produits semblables moins chers au kilo, puis sa composition.
 struct ProductCompareView: View {
     @Environment(AppModel.self) private var model
 
@@ -10,30 +10,22 @@ struct ProductCompareView: View {
     @State private var local: [PriceObservation] = []
     @State private var national: [PriceObservation] = []
     @State private var loading = false
-    @State private var loadError: String? = nil
-    @State private var showAddPrice = false
+    @State private var trouble: String? = nil
     @State private var didLookup = false
-    @State private var showOtherChains = false
+    @State private var facts: ProductFacts? = nil
     @State private var alternatives: [CheaperAlternative]? = nil
     @State private var alternativesLoading = false
-    @State private var facts: ProductFacts? = nil
-    @State private var didLoadFacts = false
-    @State private var showTargetAlert = false
-    @State private var targetText = ""
+    @State private var showOtherChains = false
+    @State private var showAddPrice = false
     @State private var showDriveCapture = false
+    @State private var askTarget = false
+    @State private var targetText = ""
 
     init(product: Product) {
         _product = State(initialValue: product)
     }
 
     // MARK: Données dérivées
-
-    /// Où trouver le produit : dernier prix connu dans chaque magasin du rayon, et dans chaque magasin
-    /// de mes relevés même plus loin (un drive choisi sur le site d'une enseigne), trié par prix.
-    private var allRows: [PriceObservation] {
-        PriceEngine.latestPerStore(local + model.myObservations(productCode: product.code))
-            .sorted { $0.price < $1.price }
-    }
 
     /// Les magasins du rayon seulement (meilleur prix, économie, suivi du prix).
     private func withinRadius(_ rows: [PriceObservation]) -> [PriceObservation] {
@@ -46,18 +38,13 @@ struct ProductCompareView: View {
     }
 
     /// Rien autour de soi : les magasins les plus proches où le produit a été relevé en France (12 mois).
-    private func elsewhere(excluding rows: [PriceObservation]) -> [PriceObservation] {
+    private func elsewhere(_ usable: [PriceObservation], excluding rows: [PriceObservation]) -> [PriceObservation] {
         let reference = model.referenceLocation
         let known = Set(rows.map(\.storeKey))
-        return Array(PriceEngine.latestPerStore(nationalUsable)
+        return Array(PriceEngine.latestPerStore(usable)
             .filter { !known.contains($0.storeKey) && $0.lat != nil }
             .sorted { ($0.distance(from: reference) ?? .infinity) < ($1.distance(from: reference) ?? .infinity) }
             .prefix(5))
-    }
-
-    /// Relevés du pays (12 mois) dans la devise de l'utilisateur.
-    private var nationalUsable: [PriceObservation] {
-        PriceEngine.filter(national, country: model.country, currency: model.settings.currency)
     }
 
     /// Prix de référence au kilo / litre (médiane des enseignes, sinon le moins cher autour).
@@ -66,131 +53,78 @@ struct ProductCompareView: View {
         if !estimates.isEmpty {
             return amount.unitPrice(ChainStats.median(estimates.map(\.median)))
         }
-        if let cheapest = rows.first {
-            return amount.unitPrice(cheapest.price)
-        }
-        return nil
+        return rows.first.map { amount.unitPrice($0.price) }
     }
 
     // MARK: Vue
 
     var body: some View {
-        let allRows = self.allRows
+        let mine = model.myObservations(productCode: product.code)
+        // Dernier prix connu dans chaque magasin du rayon, et dans ceux de mes relevés même plus loin
+        // (un drive choisi sur le site d'une enseigne).
+        let allRows = PriceEngine.latestPerStore(local + mine).sorted { $0.price < $1.price }
         let rows = withinRadius(allRows)
-        let farther = rows.isEmpty ? elsewhere(excluding: allRows) : []
-        let estimates = ChainStats.estimates(from: nationalUsable, near: model.referenceLocation)
+        let usable = PriceEngine.filter(national, country: model.country, currency: model.settings.currency)
+        let farther = rows.isEmpty ? elsewhere(usable, excluding: allRows) : []
+        let estimates = ChainStats.estimates(from: usable, near: model.referenceLocation)
         let nearby = model.nearestStoreByChain
         let nearbyEstimates = estimates.filter { nearby[$0.key] != nil }
         let otherEstimates = estimates.filter { nearby[$0.key] == nil }
 
         List {
             Section {
-                productHero(best: rows.first, where: rows.isEmpty ? (allRows.first ?? farther.first) : nil)
-                    .clearListRow(top: 2, bottom: 6)
-            }
-
-            // Rappel en cours, porc, gélatine, additifs, promos relevées… ou « aucun rappel en cours ».
-            ProductAlertsSection(product: product, facts: facts,
-                                 observations: local + model.myObservations(productCode: product.code))
-
-            // Où le trouver, juste sous la photo : le magasin compte autant que le prix.
-            localSection(rows: allRows, farther: farther)
-
-            Section {
-                if let generic = facts?.genericName {
-                    Text(generic)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 12) {
+                    header(rows: rows, closest: allRows.first ?? farther.first)
+                    actions(best: rows.first)
                 }
-                if let facts {
-                    ProductFactsView(facts: facts)
-                }
-                actionButtons
+                .clearListRow(top: 0, bottom: 0)
             }
+            .listSectionSpacing(14)
 
-            watchSection(best: rows.first)
+            // Rappel en cours, porc, gélatine, additifs, promos relevées.
+            ProductAlertsSection(product: product, facts: facts, observations: local + mine)
 
-            if rows.count >= 2, let cheapest = rows.first, let dearest = rows.last, dearest.price > cheapest.price {
-                Section {
-                    Label {
-                        Text("Jusqu'à \(Fmt.price(dearest.price - cheapest.price, cheapest.currency)) d'économie en l'achetant chez \(cheapest.storeName).")
-                    } icon: {
-                        Image(systemName: "sparkles").foregroundStyle(Color.brand)
-                    }
-                }
-            }
-
-            let similar = ValueCompare.genericQuery(for: product.name)
-            if !similar.isEmpty {
-                Section {
-                    NavigationLink(value: ValueCompareRoute(query: similar)) {
-                        Label("Comparer avec des produits similaires", systemImage: "scalemass")
-                    }
-                    .accessibilityIdentifier("compareSimilar")
-                } footer: {
-                    Text("Quel « \(similar) » revient le moins cher au kilo, au litre ou à la pièce ?")
-                }
-            }
-
-            Section {
-                Button {
-                    showDriveCapture = true
-                } label: {
-                    Label("Voir le prix sur le site d'une enseigne", systemImage: "safari")
-                }
-                .accessibilityIdentifier("driveCaptureButton")
-            } footer: {
-                Text("Ouvre le site de l'enseigne (Leclerc, Carrefour, Aldi…) sur ce produit : choisissez votre magasin si le site le demande, puis « Capturer les prix » pour les ajouter à vos relevés.")
-            }
-
-            if let facts, facts.hasDescription {
-                ProductDescriptionSection(facts: facts)
-            }
+            targetSection
+            localSection(rows: allRows, nearRows: rows, farther: farther)
 
             if !product.isCustom {
-                estimatesSection(nearbyEstimates: nearbyEstimates, otherEstimates: otherEstimates, nearby: nearby)
+                estimatesSection(near: nearbyEstimates, others: otherEstimates, stores: nearby)
+                historySection(usable + local + mine)
             }
 
-            let points = chartPoints()
-            if points.count >= 3 {
-                Section {
-                    PriceHistoryChart(points: points)
-                        .padding(.vertical, 6)
-                } header: {
-                    Text("Évolution du prix (12 mois)")
-                } footer: {
-                    Text("Chaque point est un prix relevé ; la couleur indique l'enseigne.")
+            similarSection(reference: referenceUnitPrice(estimates: estimates, rows: rows))
+
+            if let facts {
+                Section("Composition") {
+                    if let generic = facts.genericName {
+                        Text(generic)
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ProductFactsView(facts: facts)
                 }
-            }
-
-            if !product.isCustom, product.normalizedAmount != nil, !(product.categories ?? []).isEmpty {
-                alternativesSection(reference: referenceUnitPrice(estimates: estimates, rows: rows))
+                if facts.hasDescription {
+                    ProductDescriptionSection(facts: facts)
+                }
             }
         }
         .navigationTitle("Comparatif")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 ShareLink(item: shareText(rows: rows, estimates: nearbyEstimates)) {
-                    Image(systemName: "square.and.arrow.up")
+                    Label("Partager", systemImage: "square.and.arrow.up")
                 }
-                Button {
-                    model.toggleWatch(product, currentBest: rows.first)
-                } label: {
-                    Image(systemName: model.isWatched(product) ? "bell.fill" : "bell")
-                }
-                .accessibilityLabel(model.isWatched(product) ? "Ne plus suivre le prix" : "Suivre le prix")
             }
         }
         .sheet(isPresented: $showAddPrice) {
             AddPriceView(product: product)
         }
         .sheet(isPresented: $showDriveCapture) {
-            DriveCaptureView(query: Fmt.join(product.name, product.brand).replacingOccurrences(of: " · ", with: " "),
+            DriveCaptureView(query: [product.name, product.brand].compactMap { $0 }.joined(separator: " "),
                              preferredChain: DriveSite.nearest(in: model.storesByDistance())?.chainPrefix)
         }
-        .alert("Prix cible", isPresented: $showTargetAlert) {
+        .alert("Prix visé", isPresented: $askTarget) {
             TextField("Ex. : 3,50", text: $targetText)
                 .keyboardType(.decimalPad)
             Button("Enregistrer") {
@@ -199,163 +133,173 @@ struct ProductCompareView: View {
             }
             Button("Annuler", role: .cancel) {}
         } message: {
-            Text("Vous serez prévenu quand ce produit sera relevé à ce prix ou moins autour de vous.")
+            Text("Vous serez prévenu quand il sera à ce prix ou moins près de vous.")
         }
-        .task(id: model.locationKey) { await load() }
-        .refreshable { await load() }
+        .loads(for: model.locationKey) {
+            await load()
+            return trouble == nil
+        }
+        .refreshable { await Task { await load() }.value }
         .onAppear { model.markWatchSeen(product.code) }
     }
 
-    // MARK: Suivi du prix
+    // MARK: En-tête
 
-    @ViewBuilder
-    private func watchSection(best: PriceObservation?) -> some View {
-        if let item = model.state.watchlist.first(where: { $0.id == product.code }) {
-            Section {
-                HStack {
-                    Label("Prix suivi", systemImage: "bell.fill").foregroundStyle(Color.brand)
-                    Spacer()
-                    Button(item.targetPrice.map { "Cible : \(Fmt.price($0, model.settings.currency))" } ?? "Fixer un prix cible") {
-                        targetText = item.targetPrice.map { String(format: "%.2f", $0).replacingOccurrences(of: ".", with: ",") } ?? ""
-                        showTargetAlert = true
+    /// Photo, nom, et le prix qui compte : le moins cher près de vous, sinon le plus proche où il a été vu.
+    private func header(rows: [PriceObservation], closest: PriceObservation?) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
+                ProductThumb(url: product.imageURL, size: 104, name: product.name)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(product.name)
+                        .font(.title3.bold())
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                    let details = Fmt.join(product.brand, product.quantity)
+                    if !details.isEmpty {
+                        Text(details)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-                }
-            } footer: {
-                Text("Lemwincher vérifie régulièrement les nouveaux prix relevés autour de vous et vous prévient par une notification en cas de baisse.")
-            }
-        }
-    }
-
-    /// Texte partagé : les prix du produit autour de soi.
-    private func shareText(rows: [PriceObservation], estimates: [ChainEstimate]) -> String {
-        var lines = [Fmt.join(product.name, product.brand, product.quantity)]
-        if rows.isEmpty && estimates.isEmpty {
-            lines.append("Pas encore de prix relevé près de chez moi.")
-        }
-        for obs in rows.prefix(6) {
-            lines.append("• \(Fmt.price(obs.price, obs.currency)) chez \(obs.storeName) (\(Fmt.day(obs.date)))")
-        }
-        if rows.isEmpty {
-            for estimate in estimates.prefix(5) {
-                if let reference = estimate.reference {
-                    lines.append("• \(Fmt.price(reference.price, reference.currency)) chez \(reference.storeName) (\(Fmt.day(reference.date)))")
+                    if !product.isCustom {
+                        Text(product.code)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Code-barres \(product.code)")
+                    }
                 }
             }
-        }
-        lines.append("Comparé avec Lemwincher")
-        return lines.joined(separator: "\n")
-    }
 
-    // MARK: Sections
+            Divider()
 
-    /// En-tête : grande photo, nom, marque et contenance, et le meilleur prix relevé autour de vous.
-    /// `where` : faute de prix autour de soi, le magasin le plus proche où le produit a été relevé.
-    private func productHero(best: PriceObservation?, where fallback: PriceObservation?) -> some View {
-        VStack(spacing: 14) {
-            ProductThumb(url: product.imageURL, size: 168, name: product.name)
-                .shadow(color: .black.opacity(0.16), radius: 18, y: 10)
-            VStack(spacing: 4) {
-                Text(product.name)
-                    .font(.title2.bold())
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                let details = Fmt.join(product.brand, product.quantity)
-                if !details.isEmpty {
-                    Text(details)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+            if let shown = rows.first ?? closest {
+                HStack(spacing: 12) {
+                    Text(Fmt.price(shown.price, shown.currency))
+                        .font(.title.bold())
+                        .foregroundStyle(rows.count > 1 ? Color.brand : Color.primary)
+                        .fixedSize()
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(rows.isEmpty ? "Vu au plus près chez" : rows.count > 1 ? "Le moins cher près de vous" : "Relevé près de vous")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Text(Fmt.join(shown.storeName, shown.distance(from: model.referenceLocation).map { Fmt.distance($0) }))
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                    }
                 }
-                if !product.isCustom {
-                    Label(product.code, systemImage: "barcode")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption)
+                .accessibilityElement(children: .combine)
+            } else if loading {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Recherche des prix…")
                         .foregroundStyle(.secondary)
                 }
+                .font(.subheadline)
+            } else {
+                Text("Pas encore de prix près de vous")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
-            if let best {
-                HStack(spacing: 6) {
-                    Image(systemName: "tag.fill")
-                    Text(Fmt.price(best.price, best.currency)).fontWeight(.bold).monospacedDigit()
-                    Text("chez \(best.storeName)").lineLimit(1)
-                }
-                .font(.subheadline)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .glassEffect(.regular.tint(Color.brand.opacity(0.4)), in: Capsule())
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Meilleur prix autour de vous : \(Fmt.price(best.price, best.currency)) chez \(best.storeName)")
-            } else if let fallback {
-                HStack(spacing: 6) {
-                    Image(systemName: "mappin.and.ellipse")
-                    Text(Fmt.price(fallback.price, fallback.currency)).fontWeight(.bold).monospacedDigit()
-                    Text(Fmt.join("chez \(fallback.storeName)",
-                                  fallback.distance(from: model.referenceLocation).map { Fmt.distance($0) }))
-                        .lineLimit(1)
-                }
-                .font(.subheadline)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .glassEffect(.regular, in: Capsule())
-                .accessibilityElement(children: .combine)
+
+            if let reassurance {
+                InlineLabel(reassurance, systemImage: "checkmark.shield")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .card()
     }
 
-    private var actionButtons: some View {
-        HStack(spacing: 10) {
-            let inList = model.isInList(product)
+    /// Ce qui a été vérifié et va bien : « Aucun rappel en cours · Sans viande ».
+    private var reassurance: String? {
+        guard !product.isCustom, model.recall(for: product.code) == nil else { return nil }
+        let meatless = model.settings.noPork && facts?.isVegetarian == true && facts?.containsPork != true
+        return Fmt.join(model.recallChecked(product.code) ? "Aucun rappel en cours" : nil,
+                        meatless ? "Sans viande" : nil).nilIfBlank
+    }
+
+    private func actions(best: PriceObservation?) -> some View {
+        let inList = model.isInList(product)
+        let watched = model.isWatched(product)
+        return VStack(spacing: 12) {
             Button {
                 model.addToList(product)
             } label: {
-                ActionTileLabel(title: inList ? "Dans ma liste" : "Ajouter à ma liste",
-                                systemImage: inList ? "checkmark.circle.fill" : "cart.badge.plus")
+                WideLabel(title: inList ? "Dans ma liste" : "Ajouter à ma liste",
+                          systemImage: inList ? "checkmark" : "cart.badge.plus")
             }
-            .buttonStyle(.glassProminent)
+            .primaryButton()
             .disabled(inList)
 
-            Button {
-                showAddPrice = true
-            } label: {
-                ActionTileLabel(title: "Relever un prix", systemImage: "tag")
+            HStack(spacing: 10) {
+                Button {
+                    showAddPrice = true
+                } label: {
+                    ActionTileLabel(title: "Noter un prix", systemImage: "tag")
+                }
+                Button {
+                    model.toggleWatch(product, currentBest: best)
+                } label: {
+                    ActionTileLabel(title: watched ? "Prix suivi" : "Suivre le prix", systemImage: watched ? "bell.fill" : "bell")
+                }
+                .accessibilityLabel(watched ? "Ne plus suivre le prix" : "Suivre le prix")
+                Button {
+                    showDriveCapture = true
+                } label: {
+                    ActionTileLabel(title: "Prix en ligne", systemImage: "safari")
+                }
+                .accessibilityIdentifier("driveCaptureButton")
             }
-            .buttonStyle(.glass)
+            .buttonStyle(PressStyle())
         }
     }
 
+    /// Prix suivi : le prix à partir duquel être prévenu.
     @ViewBuilder
-    private func localSection(rows: [PriceObservation], farther: [PriceObservation]) -> some View {
+    private var targetSection: some View {
+        if let item = model.state.watchlist.first(where: { $0.id == product.code }) {
+            Section {
+                Button {
+                    targetText = item.targetPrice.map { Fmt.amount($0) } ?? ""
+                    askTarget = true
+                } label: {
+                    LabeledContent {
+                        Text(item.targetPrice.map { Fmt.price($0, model.settings.currency) } ?? "Choisir")
+                            .foregroundStyle(Color.brand)
+                    } label: {
+                        Text("Prix visé")
+                            .foregroundStyle(Color.primary)
+                    }
+                }
+            } footer: {
+                Text("Une notification vous prévient quand son prix baisse près de vous.")
+            }
+        }
+    }
+
+    // MARK: Où le trouver
+
+    private func localSection(rows: [PriceObservation], nearRows: [PriceObservation], farther: [PriceObservation]) -> some View {
         Section {
             if model.referenceLocation == nil {
-                Text("Activez la localisation ou indiquez votre domicile dans Réglages pour comparer les prix autour de vous.")
+                Text("Activez la localisation ou indiquez votre adresse dans les réglages pour comparer les prix près de vous.")
                     .foregroundStyle(.secondary)
             }
-            if loading && rows.isEmpty {
+            if loading && rows.isEmpty && farther.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("Recherche des prix…").foregroundStyle(.secondary)
                 }
             }
-            if let loadError {
-                Text(loadError).font(.footnote).foregroundStyle(.secondary)
-            }
-            if !loading && rows.isEmpty && model.referenceLocation != nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(farther.isEmpty
-                         ? "Personne n'a encore relevé ce produit à moins de \(Int(model.settings.radiusKm)) km."
-                         : "Pas encore relevé à moins de \(Int(model.settings.radiusKm)) km. Les magasins les plus proches où il a été vu :")
-                        .foregroundStyle(.secondary)
-                    if farther.isEmpty {
-                        Button("Relever son prix en magasin") { showAddPrice = true }
-                            .buttonStyle(.glass)
-                    }
-                }
-                .padding(.vertical, 4)
+            if let trouble {
+                TroubleLabel(text: trouble)
+            } else if !loading && rows.isEmpty && model.referenceLocation != nil {
+                Text(farther.isEmpty
+                     ? "Personne n'a encore relevé son prix à moins de \(Int(model.settings.radiusKm)) km. Notez-le en magasin : il servira à comparer."
+                     : "Pas encore relevé à moins de \(Int(model.settings.radiusKm)) km. Les magasins les plus proches où il a été vu :")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, obs in
                 storeRow(obs, rank: index + 1, cheapest: index == 0 && rows.count > 1)
@@ -366,270 +310,369 @@ struct ProductCompareView: View {
         } header: {
             Text("Où le trouver")
         } footer: {
-            Text(farther.isEmpty
-                 ? "Dernier prix connu dans chaque magasin à moins de \(Int(model.settings.radiusKm)) km, et dans les magasins de vos relevés (icône personne). Touchez un magasin pour l'itinéraire. Sources : Open Prices et vos relevés."
-                 : "Relevés Open Prices des 12 derniers mois, du plus proche au plus loin. Touchez un magasin pour l'itinéraire.")
+            if let cheapest = nearRows.first, let dearest = nearRows.last, dearest.price > cheapest.price {
+                Text("\(Fmt.price(dearest.price - cheapest.price, cheapest.currency)) d'écart d'un magasin à l'autre. Prix d'Open Prices et de vos relevés.")
+            } else if !rows.isEmpty {
+                Text("Prix d'Open Prices et de vos relevés.")
+            } else if !farther.isEmpty {
+                Text("Relevés Open Prices des 12 derniers mois.")
+            }
         }
     }
 
     @ViewBuilder
     private func storeRow(_ obs: PriceObservation, rank: Int, cheapest: Bool) -> some View {
-        let distance = obs.distance(from: model.referenceLocation)
-        let favorite = model.state.settings.favoriteStores.contains { $0.id == obs.storeKey }
+        let row = CompareRow(obs: obs, rank: rank,
+                             distance: obs.distance(from: model.referenceLocation),
+                             cheapest: cheapest,
+                             favorite: model.state.settings.favoriteStores.contains { $0.id == obs.storeKey })
         // La fiche du magasin connu (horaires, site…) plutôt qu'une copie faite depuis le relevé.
         if let store = model.knownStores.first(where: { $0.id == obs.storeKey }) ?? obs.store {
-            NavigationLink(value: store) {
-                CompareRow(obs: obs, rank: rank, distance: distance, cheapest: cheapest, favorite: favorite)
-            }
-            .accessibilityIdentifier("whereToFindRow")
+            NavigationLink(value: store) { row }
+                .accessibilityIdentifier("whereToFindRow")
         } else {
-            CompareRow(obs: obs, rank: rank, distance: distance, cheapest: cheapest, favorite: favorite)
+            row
         }
     }
 
+    // MARK: Enseignes et évolution
+
     @ViewBuilder
-    private func estimatesSection(nearbyEstimates: [ChainEstimate],
-                                  otherEstimates: [ChainEstimate],
-                                  nearby: [String: Store]) -> some View {
-        let reference = model.referenceLocation
-        if !nearbyEstimates.isEmpty || !otherEstimates.isEmpty {
+    private func estimatesSection(near: [ChainEstimate], others: [ChainEstimate], stores: [String: Store]) -> some View {
+        if !near.isEmpty || !others.isEmpty {
             Section {
-                ForEach(Array(nearbyEstimates.enumerated()), id: \.element.id) { index, estimate in
-                    let store = nearby[estimate.key]
+                ForEach(Array(near.enumerated()), id: \.element.id) { index, estimate in
+                    let store = stores[estimate.key]
                     let row = ChainEstimateRow(estimate: estimate,
                                                nearestStore: store,
-                                               distance: store?.distance(from: reference),
-                                               cheapest: index == 0 && nearbyEstimates.count > 1)
+                                               distance: store?.distance(from: model.referenceLocation),
+                                               cheapest: index == 0 && near.count > 1)
                     if let store {
                         NavigationLink(value: store) { row }
                     } else {
                         row
                     }
                 }
-                if !otherEstimates.isEmpty {
-                    DisclosureGroup(isExpanded: $showOtherChains) {
-                        ForEach(otherEstimates) { estimate in
+                if !others.isEmpty {
+                    DisclosureGroup(near.isEmpty ? "Enseignes en France (\(others.count))" : "Ailleurs en France (\(others.count))",
+                                    isExpanded: $showOtherChains) {
+                        ForEach(others) { estimate in
                             ChainEstimateRow(estimate: estimate, nearestStore: nil, distance: nil, cheapest: false)
                         }
-                    } label: {
-                        Text(nearbyEstimates.isEmpty
-                             ? "Enseignes en France (\(otherEstimates.count))"
-                             : "Autres enseignes en France (\(otherEstimates.count))")
                     }
                 }
             } header: {
                 Text("Prix par enseigne")
             } footer: {
-                Text("Pour chaque enseigne : un vrai prix relevé (hors promotions) dans l'un de ses magasins, le plus proche de chez vous possible et le plus récent. Le prix peut varier d'un magasin à l'autre de la même enseigne.")
-            }
-        } else if loading {
-            Section("Prix par enseigne") {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Recherche des prix relevés…").foregroundStyle(.secondary)
-                }
+                Text("Un vrai prix relevé à cette date dans l'un des magasins de l'enseigne, hors promotion. Il peut varier d'un magasin à l'autre.")
             }
         }
     }
+
+    /// Prix relevés depuis 12 mois, dans la devise de l'utilisateur.
+    @ViewBuilder
+    private func historySection(_ observations: [PriceObservation]) -> some View {
+        let limit = Calendar.current.date(byAdding: .month, value: -12, to: Date()) ?? .distantPast
+        let points = Dictionary(observations.filter { $0.date >= limit && $0.currency == model.settings.currency }.map { ($0.id, $0) },
+                                uniquingKeysWith: { first, _ in first })
+            .values.sorted { $0.date < $1.date }
+        if points.count >= 3 {
+            Section("Évolution du prix") {
+                PriceHistoryChart(observations: points)
+                    .padding(.vertical, 6)
+            }
+        }
+    }
+
+    // MARK: Produits semblables
 
     @ViewBuilder
-    private func alternativesSection(reference: Double?) -> some View {
-        Section {
-            if let alternatives {
-                if alternatives.isEmpty {
-                    Text("Aucun produit similaire moins cher au kilo trouvé pour l'instant.")
-                        .foregroundStyle(.secondary)
+    private func similarSection(reference: Double?) -> some View {
+        let similar = ValueCompare.genericQuery(for: product.name)
+        let amount = product.normalizedAmount
+        let canSearch = !product.isCustom && amount != nil && !(product.categories ?? []).isEmpty
+        let unit = amount?.unit == "L" ? "litre" : "kilo"
+        if !similar.isEmpty || canSearch {
+            Section {
+                if !similar.isEmpty {
+                    NavigationLink(value: ValueCompareRoute(query: similar)) {
+                        Label("Comparer tous les « \(similar) »", systemImage: "scalemass")
+                    }
+                    .accessibilityIdentifier("compareSimilar")
                 }
-                ForEach(alternatives) { alternative in
-                    NavigationLink(value: alternative.obs.product) {
-                        AlternativeRow(alternative: alternative)
+                if canSearch {
+                    if let alternatives {
+                        if alternatives.isEmpty {
+                            Text("Aucun produit semblable moins cher au \(unit) pour l'instant.")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(alternatives) { alternative in
+                            NavigationLink(value: alternative.obs.product) {
+                                AlternativeRow(alternative: alternative)
+                            }
+                        }
+                    } else if alternativesLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Recherche de produits semblables…").foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button {
+                            Task { await findAlternatives(below: reference) }
+                        } label: {
+                            Label("Trouver moins cher au \(unit)", systemImage: "arrow.down.right.circle")
+                        }
                     }
                 }
-            } else if alternativesLoading {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Recherche de produits similaires…").foregroundStyle(.secondary)
+            } header: {
+                Text("Produits semblables")
+            } footer: {
+                if canSearch, let reference {
+                    Text("Celui-ci revient à environ \(Fmt.price(reference, model.settings.currency)) le \(unit).")
                 }
-            } else {
-                Button {
-                    Task { await findAlternatives(reference: reference) }
-                } label: {
-                    Label("Trouver un produit similaire moins cher", systemImage: "arrow.down.right.circle")
-                }
-            }
-        } header: {
-            if let amount = product.normalizedAmount {
-                Text("Moins cher au \(amount.unit == "L" ? "litre" : "kilo")")
-            }
-        } footer: {
-            if let reference, let amount = product.normalizedAmount {
-                Text("Ce produit revient à environ \(Fmt.price(reference, model.settings.currency))/\(amount.unit). Produits de la même catégorie relevés en France sur 12 mois.")
             }
         }
     }
 
-    // MARK: Graphique
-
-    private func chartPoints() -> [PriceChartPoint] {
-        let limit = Calendar.current.date(byAdding: .month, value: -12, to: Date()) ?? .distantPast
-        var seen = Set<String>()
-        var observations: [PriceObservation] = []
-        for obs in nationalUsable + local + model.myObservations(productCode: product.code)
-        where obs.date >= limit && !seen.contains(obs.id) && obs.currency == model.settings.currency {
-            seen.insert(obs.id)
-            observations.append(obs)
+    /// Texte partagé : les prix du produit autour de soi.
+    private func shareText(rows: [PriceObservation], estimates: [ChainEstimate]) -> String {
+        var lines = [Fmt.join(product.name, product.brand, product.quantity)]
+        let known = rows.isEmpty ? estimates.compactMap(\.reference) : rows
+        if known.isEmpty {
+            lines.append("Pas encore de prix relevé près de chez moi.")
         }
-        // Les 4 enseignes les plus représentées gardent leur couleur, les autres sont regroupées.
-        var counts: [String: Int] = [:]
-        for obs in observations where obs.source == .community {
-            counts[obs.chainName ?? "Autres", default: 0] += 1
+        for obs in known.prefix(6) {
+            lines.append("• \(Fmt.price(obs.price, obs.currency)) chez \(obs.storeName) (\(Fmt.day(obs.date)))")
         }
-        let mainSeries = Set(counts.sorted { $0.value > $1.value }.prefix(4).map(\.key))
-        return observations.map { obs in
-            let series: String
-            if obs.source == .mine {
-                series = "Mes relevés"
-            } else if let chain = obs.chainName, mainSeries.contains(chain) {
-                series = chain
-            } else {
-                series = "Autres"
-            }
-            return PriceChartPoint(id: obs.id, date: obs.date, price: obs.price, series: series)
-        }
+        lines.append("Comparé avec Lemwincher")
+        return lines.joined(separator: "\n")
     }
 
     // MARK: Chargement
 
+    private enum Part {
+        case details(Product?)
+        case local([OPPrice]?)
+        case national([OPPrice]?)
+        case facts(ProductFacts?)
+    }
+
+    /// Tout est demandé en même temps ; chaque partie s'affiche dès qu'elle arrive.
     private func load() async {
-        if !product.isCustom && !didLookup &&
-            (!product.hasDetails || product.imageURL == nil || product.categories == nil || product.unitQuantity == nil) {
-            didLookup = true
-            if let info = await ProductLookup.lookup(code: product.code) {
-                if !product.hasDetails { product.name = info.name }
-                product.brand = product.brand ?? info.brand
-                product.quantity = product.quantity ?? info.quantity
-                product.imageURL = product.imageURL ?? info.imageURL
-                product.unitQuantity = product.unitQuantity ?? info.unitQuantity
-                product.unitName = product.unitName ?? info.unitName
-                product.categories = product.categories ?? info.categories
-            }
-        }
         model.remember(product)
         guard !product.isCustom else { return }
 
-        loading = true
-        loadError = nil
         let code = product.code
-        let lat = model.referenceLocation?.coordinate.latitude
-        let lon = model.referenceLocation?.coordinate.longitude
+        let latitude = model.referenceLocation?.coordinate.latitude
+        let longitude = model.referenceLocation?.coordinate.longitude
         let radius = model.settings.radiusKm
-        let needFacts = !didLoadFacts
-        async let localTask = ProductCompareView.fetchLocal(code: code, lat: lat, lon: lon, radiusKm: radius)
-        async let nationalTask = ProductCompareView.fetchNational(code: code)
-        async let factsTask = ProductCompareView.fetchFacts(code: code, needed: needFacts)
-        let localPrices = await localTask
-        let nationalPrices = await nationalTask
-        let loadedFacts = await factsTask
+        let needsDetails = !didLookup
+            && (!product.hasDetails || product.imageURL == nil || product.categories == nil || product.unitQuantity == nil)
+        let needsFacts = facts == nil
+        didLookup = true
+        loading = true
+        trouble = nil
+        async let recalls: Void = model.checkRecalls(for: [code])
+
+        var pending = latitude == nil ? 1 : 2
+        var failures = 0
+        await withTaskGroup(of: Part.self) { group in
+            if needsDetails {
+                group.addTask { .details(await ProductLookup.lookup(code: code)) }
+            }
+            if let latitude, let longitude {
+                group.addTask {
+                    .local(try? await OpenPricesAPI.pricesNear(productCode: code, lat: latitude, lon: longitude, radiusKm: radius))
+                }
+            }
+            group.addTask { .national(try? await OpenPricesAPI.nationalPrices(productCode: code)) }
+            if needsFacts {
+                group.addTask { .facts(try? await OpenFoodFactsAPI.facts(code: code)) }
+            }
+            for await part in group {
+                if Task.isCancelled { return }
+                switch part {
+                case .details(let found):
+                    if let found { complete(with: found) }
+                case .local(let prices):
+                    if let prices { local = PriceEngine.observations(from: prices) } else { failures += 1 }
+                    pending -= 1
+                case .national(let prices):
+                    if let prices { national = PriceEngine.observations(from: prices) } else { failures += 1 }
+                    pending -= 1
+                case .facts(let found):
+                    facts = found
+                }
+                if pending == 0 { loading = false }
+            }
+        }
+        await recalls
         if Task.isCancelled { return }
-
-        if let localPrices { local = PriceEngine.observations(from: localPrices) }
-        if let nationalPrices { national = PriceEngine.observations(from: nationalPrices) }
-        if needFacts {
-            facts = loadedFacts
-            didLoadFacts = true
-        }
-        if localPrices == nil && nationalPrices == nil {
-            loadError = "Prix de la communauté indisponibles. Vérifiez votre connexion internet."
-        }
         loading = false
-        await model.checkRecalls(for: [code])
+        if failures == (latitude == nil ? 1 : 2) {
+            trouble = "Prix de la communauté indisponibles. Vérifiez votre connexion internet."
+        }
     }
 
-    private static func fetchFacts(code: String, needed: Bool) async -> ProductFacts? {
-        guard needed else { return nil }
-        return try? await OpenFoodFactsAPI.facts(code: code)
+    /// Complète un produit scanné ou venu d'une liste (nom, photo, contenance), sans rien écraser.
+    private func complete(with found: Product) {
+        if !product.hasDetails { product.name = found.name }
+        product.brand = product.brand ?? found.brand
+        product.quantity = product.quantity ?? found.quantity
+        product.imageURL = product.imageURL ?? found.imageURL
+        product.unitQuantity = product.unitQuantity ?? found.unitQuantity
+        product.unitName = product.unitName ?? found.unitName
+        product.categories = product.categories ?? found.categories
+        model.remember(product)
     }
 
-    private static func fetchLocal(code: String, lat: Double?, lon: Double?, radiusKm: Double) async -> [OPPrice]? {
-        guard let lat, let lon else { return [] }
-        return try? await OpenPricesAPI.pricesNear(productCode: code, lat: lat, lon: lon, radiusKm: radiusKm)
-    }
-
-    private static func fetchNational(code: String) async -> [OPPrice]? {
-        try? await OpenPricesAPI.nationalPrices(productCode: code)
-    }
-
-    private func findAlternatives(reference: Double?) async {
+    /// Produits de la même catégorie moins chers au kilo, de la catégorie la plus précise à la plus large.
+    private func findAlternatives(below reference: Double?) async {
         guard let amount = product.normalizedAmount, let categories = product.categories else {
             alternatives = []
             return
         }
         alternativesLoading = true
+        defer { alternativesLoading = false }
         let candidates = Array(categories.filter { $0.hasPrefix("en:") }.reversed().prefix(3))
-        var best: [CheaperAlternative] = []
-        for category in candidates {
-            guard let prices = try? await OpenPricesAPI.categoryPrices(category: category) else { continue }
-            let observations = PriceEngine.filter(PriceEngine.observations(from: prices),
+        var pricesByCategory: [Int: [OPPrice]] = [:]
+        await withTaskGroup(of: (Int, [OPPrice]).self) { group in
+            for (index, category) in candidates.enumerated() {
+                group.addTask { (index, (try? await OpenPricesAPI.categoryPrices(category: category)) ?? []) }
+            }
+            for await (index, prices) in group { pricesByCategory[index] = prices }
+        }
+        let lists = candidates.indices.map { index in
+            let observations = PriceEngine.filter(PriceEngine.observations(from: pricesByCategory[index] ?? []),
                                                   country: model.country,
                                                   currency: model.settings.currency)
-            let list = PriceEngine.cheaperAlternatives(observations: observations,
-                                                       excluding: product.code,
-                                                       unit: amount.unit,
-                                                       below: reference)
-            if list.count > best.count { best = list }
-            if best.count >= 3 { break }
+                .filter { model.dietAllows($0.product) }
+            return PriceEngine.cheaperAlternatives(observations: observations, excluding: product.code,
+                                                   unit: amount.unit, below: reference)
         }
-        alternatives = best
-        alternativesLoading = false
+        alternatives = lists.first { $0.count >= 3 } ?? lists.max { $0.count < $1.count } ?? []
     }
 }
 
 // MARK: - Graphique
 
-struct PriceChartPoint: Identifiable {
-    let id: String
-    let date: Date
-    let price: Double
-    let series: String
-}
-
+/// Prix relevés (points gris) et le plus bas de chaque mois (ligne verte) ; le doigt donne le détail d'un relevé.
 struct PriceHistoryChart: View {
-    let points: [PriceChartPoint]
+    let observations: [PriceObservation]
+    @State private var touched: Date? = nil
 
     var body: some View {
-        Chart(points) { point in
-            PointMark(x: .value("Date", point.date),
-                      y: .value("Prix", point.price))
-                .foregroundStyle(by: .value("Enseigne", point.series))
+        let lowest = PriceEngine.monthlyLowest(observations)
+        let selected = touched.flatMap { date in
+            observations.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
         }
-        .chartLegend(position: .bottom, alignment: .leading)
-        .frame(height: 220)
+        VStack(alignment: .leading, spacing: 14) {
+            caption(selected)
+            Chart {
+                ForEach(observations) { obs in
+                    PointMark(x: .value("Date", obs.date), y: .value("Prix", obs.price))
+                        .symbolSize(44)
+                        .foregroundStyle(Color.secondary.opacity(0.4))
+                }
+                ForEach(lowest) { obs in
+                    LineMark(x: .value("Date", obs.date), y: .value("Prix", obs.price))
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .foregroundStyle(Color.brand)
+                    PointMark(x: .value("Date", obs.date), y: .value("Prix", obs.price))
+                        .symbolSize(44)
+                        .foregroundStyle(Color.brand)
+                }
+                if let selected {
+                    RuleMark(x: .value("Date", selected.date))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                        .foregroundStyle(Color.secondary.opacity(0.5))
+                    PointMark(x: .value("Date", selected.date), y: .value("Prix", selected.price))
+                        .symbolSize(110)
+                        .foregroundStyle(Color.brand)
+                }
+            }
+            .chartYScale(domain: .automatic(includesZero: false))
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.month(.abbreviated).locale(Fmt.french))
+                }
+            }
+            .chartYAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let price = value.as(Double.self) {
+                            Text(Fmt.price(price, currency))
+                        }
+                    }
+                }
+            }
+            .chartXSelection(value: $touched)
+            .frame(height: 180)
+            .accessibilityLabel("Évolution du prix sur 12 mois")
+
+            if lowest.count > 1 {
+                HStack(spacing: 16) {
+                    HStack(spacing: 6) {
+                        Circle().fill(Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
+                        Text("Prix relevé")
+                    }
+                    HStack(spacing: 6) {
+                        Capsule().fill(Color.brand).frame(width: 16, height: 2)
+                        Text("Le plus bas du mois")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var currency: String { observations.first?.currency ?? "EUR" }
+
+    /// L'étendue des prix ; sous le doigt, le relevé le plus proche.
+    private func caption(_ selected: PriceObservation?) -> some View {
+        let prices = observations.map(\.price)
+        let lowest = Fmt.price(prices.min() ?? 0, currency)
+        let highest = Fmt.price(prices.max() ?? 0, currency)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(selected.map { Fmt.price($0.price, $0.currency) } ?? (lowest == highest ? lowest : "\(lowest) à \(highest)"))
+                .font(.title3.weight(.semibold))
+            Text(selected.map { Fmt.join($0.storeName, Fmt.day($0.date)) } ?? "\(observations.count) prix relevés en 12 mois")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 }
 
-/// Un produit similaire moins cher au kilo / litre.
+/// Un produit semblable moins cher au kilo ou au litre.
 struct AlternativeRow: View {
     let alternative: CheaperAlternative
 
     var body: some View {
         let obs = alternative.obs
         HStack(spacing: 12) {
-            ProductThumb(url: obs.imageURL, size: 44, name: obs.productName)
+            ProductThumb(url: obs.imageURL, size: 48, name: obs.productName)
             VStack(alignment: .leading, spacing: 2) {
                 Text(obs.productName).lineLimit(2)
                 Text(Fmt.join(obs.brand, obs.quantity, obs.chainName ?? obs.storeName))
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 2) {
                 Text("\(Fmt.price(alternative.unitPrice, obs.currency))/\(alternative.unit)")
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(Color.brand)
+                    .fixedSize()
                 Text(Fmt.price(obs.price, obs.currency))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize()
             }
         }
     }

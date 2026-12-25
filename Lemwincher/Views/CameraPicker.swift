@@ -1,7 +1,9 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
-/// Prise de photo (étiquette de prix) avec l'appareil photo, ou la photothèque à défaut.
+/// Prise de photo (étiquette de prix, ticket) avec l'appareil photo ; sans lui, ou si son accès est refusé
+/// (l'écran resterait noir), la photothèque.
 struct CameraPicker: UIViewControllerRepresentable {
     /// Appelé avec la photo, ou nil si l'utilisateur annule.
     let onFinish: (UIImage?) -> Void
@@ -12,7 +14,9 @@ struct CameraPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
-        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        let access = AVCaptureDevice.authorizationStatus(for: .video)
+        let usable = UIImagePickerController.isSourceTypeAvailable(.camera) && access != .denied && access != .restricted
+        picker.sourceType = usable ? .camera : .photoLibrary
         picker.delegate = context.coordinator
         return picker
     }

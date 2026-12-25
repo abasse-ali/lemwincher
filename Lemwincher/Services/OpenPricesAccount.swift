@@ -38,6 +38,11 @@ enum Keychain {
     }
 }
 
+/// La connexion enregistrée n'est plus acceptée par Open Prices.
+struct OpenPricesSignedOut: LocalizedError {
+    var errorDescription: String? { "Connexion à Open Prices expirée : reconnectez-vous dans Réglages." }
+}
+
 /// Compte Open Food Facts pour partager ses relevés sur Open Prices.
 @Observable
 final class OpenPricesAccount {
@@ -74,6 +79,10 @@ final class OpenPricesAccount {
             self.username = user
             Log.success(.account, "Connecté à Open Prices")
             return true
+        } catch APIError.status(let code, _) where code == 401 || code == 403 {
+            lastError = "Identifiant ou mot de passe refusé."
+            Log.warning(.account, "Connexion à Open Prices refusée")
+            return false
         } catch {
             lastError = "Connexion impossible : \(error.localizedDescription)"
             Log.error(.account, "Connexion à Open Prices impossible", details: error.localizedDescription)
@@ -90,7 +99,7 @@ final class OpenPricesAccount {
 
     /// Publie un relevé : envoi de la photo (preuve) puis du prix. Renvoie l'identifiant du prix créé.
     func share(_ entry: MyPrice, photo: UIImage) async throws -> Int {
-        guard let token else { throw APIError.status(401, nil) }
+        guard let token else { throw OpenPricesSignedOut() }
         guard let jpeg = photo.resizedForUpload().jpegData(compressionQuality: 0.7) else {
             throw URLError(.cannotDecodeContentData)
         }
@@ -98,9 +107,9 @@ final class OpenPricesAccount {
             let proofID = try await OpenPricesAPI.uploadProof(token: token, jpeg: jpeg, store: entry.store,
                                                               date: entry.date, currency: entry.currency)
             return try await OpenPricesAPI.createPrice(token: token, entry: entry, proofID: proofID)
-        } catch APIError.status(let code, let detail) where code == 401 || code == 403 {
+        } catch APIError.status(let code, _) where code == 401 || code == 403 {
             await MainActor.run { self.logout() }
-            throw APIError.status(code, detail)
+            throw OpenPricesSignedOut()
         }
     }
 }

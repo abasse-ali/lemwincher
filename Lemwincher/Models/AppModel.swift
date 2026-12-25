@@ -10,14 +10,15 @@ final class AppModel {
     /// Instance partagée (app, Siri, tâches en arrière-plan).
     static let shared = AppModel()
 
-    var state: PersistedState
+    var state: PersistedState { didSet { saveSoon() } }
     var selectedTab: AppTab = .stores
     /// Réglages ouverts (roue dentée ⚙︎ en haut des écrans).
     var showSettings = false
 
     // Magasins
     var stores: [Store] = []
-    var storesLoading = false
+    var storesLoading: Bool { storesLoad.isRunning }
+    private let storesLoad = SharedLoad()
     var storesError: String?
     var storesSource: String?
     /// Le magasin le plus proche de chaque enseigne présente dans la zone (clé = enseigne).
@@ -27,25 +28,33 @@ final class AppModel {
 
     // Classement des enseignes
     var chainIndex: ChainIndexReport?
-    var chainIndexLoading = false
+    var chainIndexLoading: Bool { chainIndexLoad.isRunning }
+    private let chainIndexLoad = SharedLoad()
     var chainIndexError: String?
 
     // Carburants
     var fuelStations: [FuelStation] = []
-    var fuelLoading = false
+    var fuelLoading: Bool { fuelLoad.isRunning }
+    private let fuelLoad = SharedLoad()
     var fuelError: String?
     var fuelUpdated: Date?
+    /// Stations d'OpenStreetMap de cette zone, pour nommer celles des prix officiels.
+    @ObservationIgnored private var fuelPlaces: [NamedPlace] = []
+    @ObservationIgnored private var fuelPlacesKey: String?
 
     // Promotions relevées autour de soi par la communauté (Open Prices)
     var nearbyPromoPrices: [PriceObservation] = []
-    var promosLoading = false
+    var promosLoading: Bool { promosLoad.isRunning }
+    private let promosLoad = SharedLoad()
     @ObservationIgnored private var promosLoadedKey: String?
     @ObservationIgnored private var promosUpdated: Date?
 
     // Rappels de produits
     var departmentName: String?
     var localRecalls: [Recall] = []
-    var recallsLoading = false
+    var recallsLoading: Bool { recallsLoad.isRunning }
+    private let recallsLoad = SharedLoad()
+    private let departmentLoad = SharedLoad()
     var recallsError: String?
     /// Rappels en cours, par code-barres normalisé (produits de la liste, suivis, consultés).
     var recallsByGTIN: [String: Recall] = [:]
@@ -64,7 +73,9 @@ final class AppModel {
     /// Lancé par les tests d'interface : données de démonstration à Toulouse, pas de GPS.
     let isUITest: Bool
 
-    @ObservationIgnored private var refreshGeneration = 0
+    /// Le fichier des données est là, mais l'iPhone ne l'a pas donné : rien n'est écrit par-dessus.
+    @ObservationIgnored private var storageLocked = false
+    @ObservationIgnored private var pendingSave: Task<Void, Never>?
     @ObservationIgnored private var fuelLoadedKey: String?
     @ObservationIgnored private var departmentKey: String?
     @ObservationIgnored private var recallsLoadedKey: String?
@@ -78,8 +89,9 @@ final class AppModel {
             state = DemoData.state(showOnboarding: arguments.contains("-onboarding"))
             chainIndex = nil
         } else {
-            state = AppModel.load()
+            state = PersistedState()
             chainIndex = AppModel.loadChainIndex()
+            load()
         }
     }
 
@@ -92,19 +104,20 @@ final class AppModel {
 
     var radiusMeters: Double { state.settings.radiusKm * 1000 }
 
-    /// Domicile si choisi dans les réglages, sinon position actuelle.
-    var referenceLocation: CLLocation? {
-        if state.settings.useHome, let home = state.settings.home {
-            return home.location
-        }
-        return locationManager.location
+    private var homeLocation: CLLocation? {
+        state.settings.useHome ? state.settings.home?.location : nil
     }
 
-    /// Change quand la zone de recherche change (≈100 m ou rayon) : sert à recharger les données.
+    /// Domicile si choisi dans les réglages, sinon position actuelle (en attendant le GPS : la dernière zone connue).
+    var referenceLocation: CLLocation? {
+        homeLocation ?? locationManager.location ?? locationManager.zone
+    }
+
+    /// Change quand la zone de recherche change (autre lieu, domicile ou rayon) : sert à recharger les données.
     var locationKey: String {
-        guard let ref = referenceLocation else { return "none" }
+        guard let center = homeLocation ?? locationManager.zone else { return "none" }
         return String(format: "%.3f|%.3f|%.0f",
-                      ref.coordinate.latitude, ref.coordinate.longitude, state.settings.radiusKm)
+                      center.coordinate.latitude, center.coordinate.longitude, state.settings.radiusKm)
     }
 
     /// Pays utilisé pour les estimations nationales.
@@ -114,35 +127,39 @@ final class AppModel {
 
     // MARK: Magasins
 
-    @MainActor
     /// `force` : bouton ↻ ou « tirer pour rafraîchir » ; sinon une liste complète de moins de 3 jours suffit.
+    @MainActor
     func refreshStores(force: Bool = false) async {
         guard let ref = referenceLocation else { return }
-        refreshGeneration += 1
-        let generation = refreshGeneration
-        storesLoading = true
-        storesError = nil
-
         let radius = state.settings.radiusKm
-        // Affichage immédiat de la dernière liste connue pendant le chargement.
-        if stores.isEmpty, let cached = StoreCache.load(near: ref, radiusKm: radius) {
-            applyStores(cached.stores, source: cacheSource(cached))
-            if let code = cached.countryCode { detectedCountry = code }
+        await storesLoad.run(force ? locationKey + "|tout" : locationKey) {
+            await self.loadStores(near: ref, radius: radius, force: force)
         }
-        // Liste complète récente : inutile de réinterroger OpenStreetMap, souvent saturé
-        // (une demi-minute d'attente et des erreurs dans le journal à chaque ouverture).
-        if !force, let cached = StoreCache.load(near: ref, radiusKm: radius), !cached.stores.isEmpty,
-           Date().timeIntervalSince(cached.date) < 3 * 86_400 {
+    }
+
+    @MainActor
+    private func loadStores(near ref: CLLocation, radius: Double, force: Bool) async {
+        storesError = nil
+        if let cached = StoreCache.load(near: ref, radiusKm: radius), !cached.stores.isEmpty {
+            // Affichage immédiat de la dernière liste connue pendant le chargement.
             applyStores(cached.stores, source: cacheSource(cached))
             if let code = cached.countryCode { detectedCountry = code }
-            storesLoading = false
-            return
+            // Liste complète récente : inutile de réinterroger OpenStreetMap, souvent saturé
+            // (une demi-minute d'attente et des erreurs dans le journal à chaque ouverture).
+            if !force, Date().timeIntervalSince(cached.date) < 3 * 86_400 { return }
+        } else {
+            // Autre ville : les magasins de la précédente ne restent pas affichés.
+            stores.removeAll { ($0.distance(from: ref) ?? 0) > radius * 1000 + 500 }
         }
 
         let result = await StoreFinder.nearby(lat: ref.coordinate.latitude,
                                               lon: ref.coordinate.longitude,
-                                              radiusKm: radius)
-        guard generation == refreshGeneration else { return }
+                                              radiusKm: radius) { early in
+            guard !Task.isCancelled, self.stores.isEmpty else { return }
+            self.applyStores(early.stores, source: early.source)
+            if let code = early.countryCode { self.detectedCountry = code }
+        }
+        guard !Task.isCancelled else { return }
 
         if result.complete {
             applyStores(result.stores, source: result.source)
@@ -177,17 +194,17 @@ final class AppModel {
             Log.warning(.stores, "\(stores.count) magasins : liste partielle (OpenStreetMap ne répond pas)",
                         details: "Source : \(storesSource ?? result.source)")
         }
-        storesLoading = false
     }
 
     private func applyStores(_ list: [Store], source: String) {
         stores = list
         nearestStoreByChain = AppModel.nearestByChain(list)
         storesSource = source
+        nameStations()
     }
 
     private func cacheSource(_ entry: StoreCacheEntry) -> String {
-        "OpenStreetMap (liste du \(entry.date.formatted(date: .abbreviated, time: .omitted))) et Open Prices"
+        "OpenStreetMap (liste du \(Signature.date(entry.date))) et Open Prices"
     }
 
     /// Magasins affichés : supermarchés (ou tout) + favoris + magasins avec des prix ; option « ouverts maintenant ».
@@ -199,6 +216,13 @@ final class AppModel {
             list = list.filter { $0.hours?.status(at: now).isOpen == true }
         }
         return list
+    }
+
+    /// Pour la carte : mes magasins d'abord, puis les autres du plus proche au plus loin.
+    var storesForMap: [Store] {
+        let favorites = state.settings.favoriteStores
+        let ids = Set(favorites.map(\.id))
+        return favorites + visibleStores.filter { !ids.contains($0.id) }
     }
 
     /// Magasins masqués par « Ouverts maintenant » parce que leurs horaires ne sont pas connus.
@@ -280,21 +304,25 @@ final class AppModel {
            Date().timeIntervalSince(report.date) < 3 * 24 * 3600 {
             return
         }
-        guard !chainIndexLoading else { return }
-        chainIndexLoading = true
+        await chainIndexLoad.run("\(country ?? "")|\(currency)") {
+            await self.loadChainIndex(country: country, currency: currency)
+        }
+    }
+
+    @MainActor
+    private func loadChainIndex(country: String?, currency: String) async {
         chainIndexError = nil
         do {
             let report = try await ChainIndexBuilder.build(country: country, currency: currency)
+            guard !Task.isCancelled else { return }
             chainIndex = report
             if !isUITest { AppModel.saveChainIndex(report) }
             Log.success(.prices, "Classement des enseignes calculé : \(report.entries.count) enseignes, \(report.productCount) produits")
         } catch {
-            if !error.isCancellation {
-                chainIndexError = "Classement indisponible : \(error.localizedDescription)"
-                Log.error(.prices, "Classement des enseignes indisponible", details: error.localizedDescription)
-            }
+            guard !error.isCancellation else { return }
+            chainIndexError = "Classement indisponible : \(error.localizedDescription)"
+            Log.error(.prices, "Classement des enseignes indisponible", details: error.localizedDescription)
         }
-        chainIndexLoading = false
     }
 
     // MARK: Carburants
@@ -307,30 +335,43 @@ final class AppModel {
            Date().timeIntervalSince(updated) < 30 * 60, !fuelStations.isEmpty {
             return
         }
-        guard !fuelLoading else { return }
-        fuelLoading = true
+        await fuelLoad.run(key) { await self.loadFuel(around: ref, key: key) }
+    }
+
+    @MainActor
+    private func loadFuel(around ref: CLLocation, key: String) async {
         fuelError = nil
         let lat = ref.coordinate.latitude
         let lon = ref.coordinate.longitude
         let radius = min(max(state.settings.radiusKm, 5), 20)
         do {
             let stations = try await GovDataAPI.fuelStations(lat: lat, lon: lon, radiusKm: radius)
-            fuelStations = FuelStats.label(stations, places: [], stores: stores)
+            guard !Task.isCancelled else { return }
+            fuelStations = stations
+            nameStations()
             fuelUpdated = Date()
             fuelLoadedKey = key
-            fuelLoading = false
             Log.success(.fuel, "\(stations.count) stations-service à moins de \(Int(radius)) km")
-            // Noms des stations (OpenStreetMap), quand le serveur répond.
-            if let places = await StoreFinder.fuelPlaces(lat: lat, lon: lon, radiusKm: radius), key == locationKey {
-                fuelStations = FuelStats.label(stations, places: places, stores: stores)
-            }
         } catch {
-            if !error.isCancellation {
-                fuelError = "Prix des carburants indisponibles : \(error.localizedDescription)"
-                Log.error(.fuel, "Prix des carburants indisponibles", details: error.localizedDescription)
-            }
-            fuelLoading = false
+            guard !error.isCancellation else { return }
+            fuelError = "Prix des carburants indisponibles : \(error.localizedDescription)"
+            Log.error(.fuel, "Prix des carburants indisponibles", details: error.localizedDescription)
+            return
         }
+        // Les noms viennent d'OpenStreetMap, parfois lent : les prix n'attendent pas.
+        guard fuelPlacesKey != key else { return }
+        Task {
+            guard let places = await StoreFinder.fuelPlaces(lat: lat, lon: lon, radiusKm: radius), key == fuelLoadedKey else { return }
+            fuelPlaces = places
+            fuelPlacesKey = key
+            nameStations()
+        }
+    }
+
+    /// Nom de chaque station, d'après OpenStreetMap ou le supermarché d'à côté.
+    private func nameStations() {
+        guard !fuelStations.isEmpty else { return }
+        fuelStations = FuelStats.label(fuelStations, places: fuelPlaces, stores: stores)
     }
 
     // MARK: Promotions
@@ -348,22 +389,23 @@ final class AppModel {
         if !force, key == promosLoadedKey, let updated = promosUpdated, Date().timeIntervalSince(updated) < 30 * 60 {
             return
         }
-        guard !promosLoading else { return }
-        promosLoading = true
-        defer { promosLoading = false }
+        await promosLoad.run(key) { await self.loadPromos(around: ref, key: key) }
+    }
+
+    @MainActor
+    private func loadPromos(around ref: CLLocation, key: String) async {
         do {
             let prices = try await OpenPricesAPI.recentDiscountsNear(lat: ref.coordinate.latitude,
                                                                      lon: ref.coordinate.longitude,
                                                                      radiusKm: state.settings.radiusKm)
-            guard key == locationKey else { return }
+            guard !Task.isCancelled else { return }
             nearbyPromoPrices = PriceEngine.observations(from: prices)
             promosLoadedKey = key
             promosUpdated = Date()
             Log.info(.prices, "\(nearbyPromoPrices.filter(\.isDiscounted).count) promos relevées par la communauté autour de vous")
         } catch {
-            if !error.isCancellation {
-                Log.warning(.prices, "Promos de la communauté indisponibles", details: error.localizedDescription)
-            }
+            guard !error.isCancellation else { return }
+            Log.warning(.prices, "Promos de la communauté indisponibles", details: error.localizedDescription)
         }
     }
 
@@ -375,9 +417,11 @@ final class AppModel {
         guard let ref = referenceLocation else { return }
         let key = String(format: "%.2f|%.2f", ref.coordinate.latitude, ref.coordinate.longitude)
         guard key != departmentKey else { return }
-        guard let placemark = try? await CLGeocoder().reverseGeocodeLocation(ref).first else { return }
-        departmentKey = key
-        departmentName = placemark.subAdministrativeArea ?? placemark.administrativeArea
+        await departmentLoad.run(key) {
+            guard let placemark = try? await CLGeocoder().reverseGeocodeLocation(ref).first, !Task.isCancelled else { return }
+            self.departmentKey = key
+            self.departmentName = placemark.subAdministrativeArea ?? placemark.administrativeArea
+        }
     }
 
     @MainActor
@@ -385,20 +429,23 @@ final class AppModel {
         await refreshDepartment()
         let key = (departmentName ?? "France") + "|" + OpenPricesAPI.dayFormatter.string(from: Date())
         if !force, key == recallsLoadedKey { return }
-        guard !recallsLoading else { return }
-        recallsLoading = true
+        await recallsLoad.run(key) { await self.loadRecalls(department: self.departmentName, key: key) }
+    }
+
+    @MainActor
+    private func loadRecalls(department: String?, key: String) async {
         recallsError = nil
         do {
-            localRecalls = try await GovDataAPI.recentRecalls(department: departmentName, days: 30)
+            let found = try await GovDataAPI.recentRecalls(department: department, days: 30)
+            guard !Task.isCancelled else { return }
+            localRecalls = found
             recallsLoadedKey = key
-            Log.success(.recalls, "\(localRecalls.count) rappels de produits ces 30 jours (\(departmentName ?? "France"))")
+            Log.success(.recalls, "\(found.count) rappels de produits ces 30 jours (\(department ?? "France"))")
         } catch {
-            if !error.isCancellation {
-                recallsError = "Rappels indisponibles : \(error.localizedDescription)"
-                Log.error(.recalls, "Rappels indisponibles", details: error.localizedDescription)
-            }
+            guard !error.isCancellation else { return }
+            recallsError = "Rappels indisponibles : \(error.localizedDescription)"
+            Log.error(.recalls, "Rappels indisponibles", details: error.localizedDescription)
         }
-        recallsLoading = false
     }
 
     /// Vérifie (une fois par session) si ces produits font l'objet d'un rappel en cours.
@@ -478,23 +525,26 @@ final class AppModel {
     @MainActor
     @discardableResult
     func checkWatchlist(notify: Bool) async -> Int {
-        guard !state.watchlist.isEmpty, !watchChecking else { return 0 }
+        guard !state.watchlist.isEmpty, !watchChecking, let reference = referenceLocation else { return 0 }
         watchChecking = true
         defer { watchChecking = false }
 
-        let reference = referenceLocation
         let radiusKm = state.settings.radiusKm
         let currency = state.settings.currency
+        let items = state.watchlist
+        let found = await OpenPricesAPI.pricesNear(productCodes: items.map(\.product).filter { !$0.isCustom }.map(\.code),
+                                                   lat: reference.coordinate.latitude,
+                                                   lon: reference.coordinate.longitude, radiusKm: radiusKm)
         var drops = 0
-        for item in state.watchlist {
+        var checked = 0
+        for item in items {
             var observations: [PriceObservation] = []
-            if !item.product.isCustom, let reference {
-                let prices = (try? await OpenPricesAPI.pricesNear(productCode: item.product.code,
-                                                                  lat: reference.coordinate.latitude,
-                                                                  lon: reference.coordinate.longitude,
-                                                                  radiusKm: radiusKm)) ?? []
+            if !item.product.isCustom {
+                // Pas de réponse d'Open Prices : ce prix n'est pas vérifié, il le sera la prochaine fois.
+                guard let prices = found[item.product.code] else { continue }
                 observations = PriceEngine.observations(from: prices)
             }
+            checked += 1
             observations += myObservations(productCode: item.product.code).filter { obs in
                 guard let distance = obs.distance(from: reference) else { return true }
                 return distance <= radiusKm * 1000
@@ -512,7 +562,7 @@ final class AppModel {
                 }
             }
         }
-        Log.info(.prices, "\(state.watchlist.count) prix suivi\(state.watchlist.count > 1 ? "s" : "") vérifié\(state.watchlist.count > 1 ? "s" : "") : \(drops) baisse\(drops > 1 ? "s" : "")")
+        Log.info(.prices, "\(checked) prix suivi\(checked > 1 ? "s" : "") vérifié\(checked > 1 ? "s" : "") sur \(items.count) : \(drops) baisse\(drops > 1 ? "s" : "")")
         return drops
     }
 
@@ -524,9 +574,11 @@ final class AppModel {
                              startDay: state.settings.budgetStartDay)
     }
 
-    /// Ajoute une dépense ; prévient si elle fait franchir 80 % ou 100 % du budget du mois.
-    func addExpense(_ expense: Expense) {
+    /// Ajoute une dépense, à la place de celles qu'elle contient déjà (`replaced`) ; prévient si elle fait franchir
+    /// 80 % ou 100 % du budget du mois.
+    func addExpense(_ expense: Expense, replacing replaced: Set<UUID> = []) {
         let before = budgetSummary
+        deleteExpenses(ids: replaced)
         state.expenses.append(expense)
         Log.success(.budget, "Dépense ajoutée : \(Fmt.price(expense.amount, state.settings.currency))"
                     + (expense.storeName.map { " chez \($0)" } ?? ""),
@@ -670,12 +722,12 @@ final class AppModel {
         state.shoppingList.flatMap { item in [item.product.name] + [item.choice?.name].compactMap { $0 } }
     }
 
-    /// Ajoute à la liste les articles qui n'y sont pas encore. Renvoie le nombre d'articles ajoutés.
+    /// Ajoute en haut de la liste, dans cet ordre, les articles qui n'y sont pas encore. Renvoie leur nombre.
     @discardableResult
     func addIngredients(_ names: [String]) -> Int {
         var added = 0
         for name in names where !RecipeEngine.isInList(name, listNames: listNames) {
-            state.shoppingList.append(ShoppingItem(product: .custom(named: name)))
+            state.shoppingList.insert(ShoppingItem(product: .custom(named: name)), at: added)
             added += 1
         }
         return added
@@ -693,10 +745,22 @@ final class AppModel {
         }
     }
 
-    /// Menu de la semaine enregistré (les recettes qui n'existent plus ou ne conviennent plus sont ignorées).
-    var weekMenu: [Recipe] {
+    /// Menu de la semaine : un plat par jour, à partir du jour où il a été proposé.
+    /// Les recettes qui n'existent plus ou ne conviennent plus sont ignorées.
+    var menuDays: [MenuDay] {
         let allowed = Set(recipes.map(\.id))
-        return state.weekMenu.compactMap { id in allowed.contains(id) ? recipe(id: id) : nil }
+        return RecipeEngine.days(of: state.weekMenu, from: state.weekMenuStart ?? Date()).compactMap { id, date in
+            guard allowed.contains(id), let recipe = recipe(id: id) else { return nil }
+            return MenuDay(date: date, recipe: recipe)
+        }
+    }
+
+    var weekMenu: [Recipe] { menuDays.map(\.recipe) }
+
+    /// Retient un nouveau menu, qui commence aujourd'hui.
+    func setWeekMenu(_ recipes: [Recipe]) {
+        state.weekMenu = recipes.map(\.id)
+        state.weekMenuStart = Calendar.current.startOfDay(for: Date())
     }
 
     // MARK: Articles cochés = achetés = dépenses
@@ -731,12 +795,17 @@ final class AppModel {
         return state.expenses.first { $0.id == id }
     }
 
-    /// Quantité changée sur un article coché : sa dépense suit.
-    func rescaleListExpense(itemID: UUID, from old: Int, to new: Int) {
-        guard let item = state.shoppingList.first(where: { $0.id == itemID }), item.checked,
-              let expense = listExpense(for: item),
-              let index = state.expenses.firstIndex(where: { $0.id == expense.id }) else { return }
-        state.expenses[index] = BudgetEngine.rescaled(expense, from: old, to: new, name: item.pricedProduct.name)
+    /// Change la quantité d'un article (1 à 99) ; s'il est déjà acheté, sa dépense suit.
+    func setQuantity(_ quantity: Int, of id: UUID) {
+        guard let index = state.shoppingList.firstIndex(where: { $0.id == id }) else { return }
+        let old = state.shoppingList[index].quantity
+        let new = min(max(quantity, 1), 99)
+        guard new != old else { return }
+        state.shoppingList[index].quantity = new
+        let item = state.shoppingList[index]
+        guard item.checked, let expense = listExpense(for: item),
+              let entry = state.expenses.firstIndex(where: { $0.id == expense.id }) else { return }
+        state.expenses[entry] = BudgetEngine.rescaled(expense, from: old, to: new, name: item.pricedProduct.name)
     }
 
     /// Économie possible ce mois-ci en allant dans l'enseigne la moins chère du quartier.
@@ -756,10 +825,10 @@ final class AppModel {
                                   radiusMeters: radiusMeters, currency: state.settings.currency)
     }
 
-    /// Charge les produits correspondant à un article ("Œufs") : d'abord ceux qui ont des prix,
-    /// puis le catalogue complet, page par page (`more`).
+    /// Charge les produits correspondant à un article ("Œufs") : d'abord ceux qui ont des prix, affichés dès qu'ils
+    /// arrivent, puis le catalogue complet, page par page (`more`). `pricesOnly` : s'arrête aux prix.
     @MainActor
-    func loadSuggestions(for query: String, more: Bool = false) async {
+    func loadSuggestions(for query: String, more: Bool = false, pricesOnly: Bool = false) async {
         let key = SuggestionEngine.key(query)
         guard !key.isEmpty else { return }
         var results = suggestions[key] ?? SuggestionResults()
@@ -770,24 +839,37 @@ final class AppModel {
             results = SuggestionResults()
         }
         if more && !results.hasMore { return }
+        if pricesOnly && results.priced { return }
         results.loading = true
         suggestions[key] = results
 
-        if !results.loaded {
+        if !results.loaded && !results.priced {
             let context = SuggestionService.Context(reference: referenceLocation,
                                                     radiusMeters: radiusMeters,
                                                     country: country,
                                                     currency: state.settings.currency,
                                                     nearbyChains: nearestStoreByChain)
             let priced = await SuggestionService.pricedSuggestions(for: query, context: context)
+            // Écran fermé en route : ce n'est pas Open Prices qui ne répond pas.
+            if Task.isCancelled {
+                suggestions[key] = nil
+                return
+            }
             results.items = priced.items
+            results.priced = !priced.failed
             results.pricesUnavailable = priced.failed
+            suggestions[key] = results
             if priced.failed {
                 Log.warning(.prices, "Prix indisponibles pour « \(query) » : Open Prices ne répond pas")
             } else {
                 let withPrice = priced.items.filter { $0.offer != nil }.count
                 Log.info(.products, "« \(query) » : \(withPrice) produit\(withPrice > 1 ? "s" : "") avec un prix relevé")
             }
+        }
+        if pricesOnly {
+            results.loading = false
+            suggestions[key] = results
+            return
         }
         let catalogText = SuggestionEngine.catalogText(query)
         if !catalogText.isEmpty,
@@ -821,9 +903,11 @@ final class AppModel {
         let pending = products.filter { !$0.isCustom && $0.imageURL == nil && !enrichedCodes.contains($0.code) }
         var seen = Set<String>()
         for product in pending where seen.insert(product.code).inserted {
+            let found = await ProductLookup.lookup(code: product.code)
+            // Écran fermé en route : la suite la prochaine fois.
+            if Task.isCancelled { return }
             enrichedCodes.insert(product.code)
-            guard let found = await ProductLookup.lookup(code: product.code) else { continue }
-            apply(details: found)
+            if let found { apply(details: found) }
         }
     }
 
@@ -986,16 +1070,30 @@ final class AppModel {
 
     // MARK: Liste de courses
 
+    /// Ajoute un article en haut de la liste, là où on le voit arriver ; s'il y est déjà, un de plus.
     func addToList(_ product: Product) {
-        if let index = state.shoppingList.firstIndex(where: { $0.product.code == product.code }) {
-            state.shoppingList[index].quantity += 1
-        } else {
-            state.shoppingList.append(ShoppingItem(product: product))
+        var list = state.shoppingList
+        var item = ShoppingItem(product: product)
+        if let index = list.firstIndex(where: { $0.product.code == product.code }) {
+            item = list.remove(at: index)
+            if item.checked {
+                // Déjà acheté : il en faut de nouveau. La dépense du dernier achat reste dans le budget.
+                item.checked = false
+                item.expenseID = nil
+                item.quantity = 1
+            } else {
+                item.quantity += 1
+            }
         }
+        list.insert(item, at: 0)
+        state.shoppingList = list
     }
 
+    /// Déjà parmi les articles à acheter.
     func isInList(_ product: Product) -> Bool {
-        state.shoppingList.contains { $0.product.code == product.code || $0.choice?.code == product.code }
+        state.shoppingList.contains { item in
+            !item.checked && (item.product.code == product.code || item.choice?.code == product.code)
+        }
     }
 
     /// Remplace la fiche d'un produit de la liste (nom, photo…) une fois trouvée.
@@ -1035,28 +1133,31 @@ final class AppModel {
 
     // MARK: Sauvegarde
 
-    func exportBackup() -> Data? {
-        try? Backup.export(state)
-    }
-
     func importBackup(_ data: Data) throws -> Backup.Summary {
         let incoming = try Backup.decode(data)
         return Backup.merge(incoming, into: &state)
     }
 
-    private static var documents: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    private static var chainIndexURL: URL { Storage.documents.folder.appendingPathComponent("classement-enseignes.json") }
+
+    private func load() {
+        switch Storage.documents.read() {
+        case .found(let saved, let repaired):
+            state = saved
+            pendingSave?.cancel()
+            storageLocked = false
+            if repaired { Log.warning(.app, "Données abîmées : la copie de secours a été reprise") }
+        case .nothing:
+            storageLocked = false
+        case .unavailable:
+            storageLocked = true
+            Log.warning(.app, "Données illisibles pour l'instant : rien n'est modifié")
+        }
     }
 
-    private static var fileURL: URL { documents.appendingPathComponent("lemwincher.json") }
-    private static var chainIndexURL: URL { documents.appendingPathComponent("classement-enseignes.json") }
-
-    private static func load() -> PersistedState {
-        guard let data = try? Data(contentsOf: fileURL),
-              let state = try? JSONDecoder().decode(PersistedState.self, from: data) else {
-            return PersistedState()
-        }
-        return state
+    /// Relit les données si l'iPhone ne les avait pas données (app lancée par iOS, téléphone verrouillé).
+    func reloadIfNeeded() {
+        if storageLocked { load() }
     }
 
     private static func loadChainIndex() -> ChainIndexReport? {
@@ -1070,12 +1171,33 @@ final class AppModel {
         }
     }
 
+    /// Un seul enregistrement à la fois, dans l'ordre, hors du fil de l'interface.
+    private static let saving = DispatchQueue(label: "com.lemwincher.app.enregistrement", qos: .utility)
+
+    /// Après chaque changement : un seul enregistrement pour une série de modifications.
+    private func saveSoon() {
+        guard !isUITest, !storageLocked else { return }
+        pendingSave?.cancel()
+        pendingSave = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled, let self else { return }
+            let snapshot = self.state
+            Self.saving.async { Self.write(snapshot) }
+        }
+    }
+
+    /// Tout de suite : l'app va s'arrêter ou passer en arrière-plan.
     func save() {
         // Les tests d'interface ne doivent jamais écraser de vraies données.
-        guard !isUITest else { return }
+        guard !isUITest, !storageLocked else { return }
+        pendingSave?.cancel()
+        let snapshot = state
+        Self.saving.sync { Self.write(snapshot) }
+    }
+
+    private static func write(_ state: PersistedState) {
         do {
-            let data = try JSONEncoder().encode(state)
-            try data.write(to: AppModel.fileURL, options: .atomic)
+            try Storage.documents.write(state)
         } catch {
             Log.error(.app, "Enregistrement des données impossible", details: error.localizedDescription)
         }
@@ -1084,6 +1206,7 @@ final class AppModel {
     func resetAll() {
         state = PersistedState()
         state.settings.hasSeenOnboarding = true
+        locationManager.forgetZone()
         Log.warning(.app, "Toutes les données ont été effacées (Réglages)")
     }
 }

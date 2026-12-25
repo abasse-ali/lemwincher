@@ -4,10 +4,9 @@ import UIKit
 extension LogLevel {
     var color: Color {
         switch self {
-        case .success: return Color.brand
-        case .info: return Color.blue
-        case .warning: return Color.orange
-        case .error: return Color.red
+        case .success: return Tone.good.color
+        case .info, .warning: return Tone.plain.color
+        case .error: return Tone.alert.color
         }
     }
 }
@@ -60,7 +59,7 @@ struct LogView: View {
         let calendar = Calendar.current
         if calendar.isDateInToday(day) { return "Aujourd'hui" }
         if calendar.isDateInYesterday(day) { return "Hier" }
-        return day.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "fr_FR")))
+        return day.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(Fmt.french))
     }
 
     private func exportText(_ entries: [LogEntry]? = nil) -> String {
@@ -84,11 +83,9 @@ struct LogView: View {
             }
 
             if entries.isEmpty {
-                ContentUnavailableView(filter == .problems ? "Aucun problème" : "Journal vide",
-                                       systemImage: filter == .problems ? "checkmark.seal" : "list.bullet.rectangle",
-                                       description: Text(filter == .problems
-                                                         ? "Aucune alerte ni erreur enregistrée."
-                                                         : "Les événements de l'app s'afficheront ici."))
+                ContentUnavailableView(filter == .problems ? "Aucun problème" : "Rien à montrer",
+                                       systemImage: filter == .problems ? "checkmark.circle" : "list.bullet.rectangle")
+                    .listRowBackground(Color.clear)
             }
 
             ForEach(groups(entries)) { group in
@@ -103,29 +100,18 @@ struct LogView: View {
         .navigationTitle("Journal")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 ShareLink(item: exportText(filter == .all && search.trimmed.isEmpty ? nil : entries),
                           subject: Text("Journal Lemwincher")) {
-                    Image(systemName: "square.and.arrow.up")
+                    Label("Partager le journal", systemImage: "square.and.arrow.up")
                 }
                 .disabled(entries.isEmpty)
-                .accessibilityLabel("Partager le journal")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
+                Menu("Plus", systemImage: "ellipsis") {
+                    Button("Copier le journal", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = exportText(filter == .all && search.trimmed.isEmpty ? nil : entries)
                         copied = true
-                    } label: {
-                        Label("Copier le journal", systemImage: "doc.on.doc")
                     }
-                    Button(role: .destructive) {
-                        confirmClear = true
-                    } label: {
-                        Label("Effacer le journal", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Button("Effacer le journal…", systemImage: "trash", role: .destructive) { confirmClear = true }
                 }
             }
         }
@@ -142,10 +128,10 @@ struct LogView: View {
 
     private var summary: String {
         let all = log.entries
-        let errors = all.filter { $0.level == .error }.count
-        let warnings = all.filter { $0.level == .warning }.count
-        let successes = all.filter { $0.level == .success }.count
-        return "\(all.count) événement\(all.count > 1 ? "s" : "") gardé\(all.count > 1 ? "s" : "") sur l'iPhone (les \(AppLog.maxEntries) derniers) : \(successes) succès, \(warnings) alerte\(warnings > 1 ? "s" : ""), \(errors) erreur\(errors > 1 ? "s" : ""). Touchez un événement pour ses détails ; partagez le journal (↑) pour montrer un problème. Ni votre position ni vos recherches n'y figurent."
+        let problems = all.filter(\.level.isProblem).count
+        return Fmt.join(all.count == 1 ? "1 événement" : "\(all.count) événements",
+                        problems == 0 ? "aucun problème" : problems == 1 ? "1 problème" : "\(problems) problèmes")
+            + ". Ni votre position ni vos recherches n'y figurent."
     }
 }
 
@@ -172,10 +158,9 @@ struct LogRow: View {
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(Fmt.join(entry.category.rawValue,
-                                  entry.date.formatted(.dateTime.hour().minute().second()
-                                                        .locale(Locale(identifier: "fr_FR"))),
-                                  entry.count > 1 ? "×\(entry.count)" : nil))
-                        .font(.caption)
+                                  entry.date.formatted(.dateTime.hour().minute().second().locale(Fmt.french)),
+                                  entry.count > 1 ? "\(entry.count) fois" : nil))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                     if showDetails, let details = entry.details {
                         Text(details)
@@ -189,9 +174,10 @@ struct LogRow: View {
                 }
                 Spacer(minLength: 0)
                 if entry.details != nil {
-                    Image(systemName: showDetails ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.down")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(showDetails ? 180 : 0))
                 }
             }
             .contentShape(Rectangle())

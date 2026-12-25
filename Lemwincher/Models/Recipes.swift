@@ -135,6 +135,31 @@ struct Recipe: Identifiable, Hashable {
     }
 }
 
+/// Un plat du menu de la semaine, et son jour.
+struct MenuDay: Identifiable, Hashable {
+    let date: Date
+    let recipe: Recipe
+
+    var id: String { recipe.id }
+
+    func isPast(now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        date < calendar.startOfDay(for: now)
+    }
+
+    /// « Hier », « Ce soir », « Demain », puis « Samedi »… ; la date au-delà d'une semaine.
+    func label(now: Date = Date(), calendar: Calendar = .current) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: date).day ?? 0
+        let style = Date.FormatStyle(locale: Fmt.french, calendar: calendar, timeZone: calendar.timeZone)
+        switch days {
+        case -1: return "Hier"
+        case 0: return "Ce soir"
+        case 1: return "Demain"
+        case -6 ... 6: return date.formatted(style.weekday(.wide)).capitalized
+        default: return date.formatted(style.day().month(.abbreviated))
+        }
+    }
+}
+
 /// Minuteur proposé par une étape (« Laissez mijoter 20 min »).
 struct StepTimer: Hashable, Identifiable {
     let seconds: Int
@@ -278,6 +303,14 @@ enum RecipeEngine {
             chosen.append(recipe)
         }
         return chosen
+    }
+
+    /// Le jour de chaque plat d'un menu : le premier jour pour le premier, le lendemain pour le suivant…
+    static func days(of ids: [String], from start: Date, calendar: Calendar = .current) -> [(id: String, date: Date)] {
+        let first = calendar.startOfDay(for: start)
+        return ids.enumerated().map { index, id in
+            (id: id, date: calendar.date(byAdding: .day, value: index, to: first) ?? first)
+        }
     }
 
     /// Une autre idée pour un jour du menu : un plat absent du menu, d'un ingrédient principal pas encore pris.
