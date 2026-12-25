@@ -109,7 +109,7 @@ struct RayonView: View {
                 content
                 if loading {
                     HStack(spacing: 10) {
-                        ProgressView()
+                        Spinner()
                         Text("Chargement…").foregroundStyle(.secondary)
                     }
                 }
@@ -119,7 +119,8 @@ struct RayonView: View {
                 }
             } header: {
                 if mode == .all && total > 0 {
-                    Text(total == 1 ? "1 produit" : "\(Fmt.count(total)) produits")
+                    // Le service s'arrête de compter à 10 000.
+                    Text(total == 1 ? "1 produit" : "\(total >= 10_000 ? "Plus de " : "")\(Fmt.count(total)) produits")
                 } else if mode == .cheapest && !cheapest.isEmpty {
                     Text("Prix les plus bas au kilo ou au litre")
                 }

@@ -8,6 +8,13 @@ enum WatchEvaluator {
         var alert: String?
     }
 
+    /// Une seule notification, même pour plusieurs baisses (quatre détaillées au plus) ; nil s'il n'y en a pas.
+    static func notification(for alerts: [String]) -> (title: String, body: String)? {
+        guard !alerts.isEmpty else { return nil }
+        return (alerts.count == 1 ? "Baisse de prix" : "\(alerts.count) baisses de prix",
+                alerts.prefix(4).joined(separator: "\n"))
+    }
+
     /// Les relevés plus anciens ne comptent plus pour le "meilleur prix actuel".
     static let maxAge: TimeInterval = 60 * 24 * 3600
 

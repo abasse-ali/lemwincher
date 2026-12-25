@@ -138,7 +138,7 @@ struct ValueCompareView: View {
                     .onSubmit { query = draft.trimmed }
                     .accessibilityIdentifier("compareQuery")
                 if loading {
-                    ProgressView()
+                    Spinner()
                 } else if !draft.isEmpty {
                     Button {
                         draft = ""
@@ -264,7 +264,7 @@ struct ValueRow: View {
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(best ? Color.brand : Color.primary)
                 if let basis, unit != nil {
-                    Text(Fmt.join(basis.each, extraPercent.flatMap { $0 > 0 ? "+\($0) %" : nil }))
+                    Text(Fmt.join(basis.each, extraPercent.flatMap { $0 > 0 ? "+\($0)\(Fmt.nbsp)%" : nil }))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

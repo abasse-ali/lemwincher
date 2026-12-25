@@ -222,7 +222,7 @@ struct BudgetCard: View {
                     .foregroundStyle(.secondary)
             }
             if let warning = summary.warning(currency: currency) {
-                InlineLabel(warning, systemImage: "exclamationmark.circle", spacing: 8)
+                InlineLabel(warning.unbroken, systemImage: "exclamationmark.circle", spacing: 8)
                     .font(.footnote)
                     .foregroundStyle(over ? Color.red : Color.primary)
             }

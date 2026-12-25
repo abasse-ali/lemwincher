@@ -284,7 +284,7 @@ struct RecipeDetailView: View {
                 if withoutPrice.contains(name) {
                     Text("Prix inconnu").font(.footnote)
                 } else if pricing {
-                    ProgressView()
+                    Spinner()
                 }
             }
             .foregroundStyle(.secondary)

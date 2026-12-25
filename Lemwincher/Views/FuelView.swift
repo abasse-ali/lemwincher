@@ -37,7 +37,7 @@ struct FuelView: View {
             Section {
                 if model.fuelLoading && ranked.isEmpty {
                     HStack(spacing: 10) {
-                        ProgressView()
+                        Spinner()
                         Text("Chargement des prix…").foregroundStyle(.secondary)
                     }
                 }

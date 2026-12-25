@@ -8,6 +8,11 @@ extension String {
     var nilIfBlank: String? { trimmed.isEmpty ? nil : self }
     /// 8 à 14 chiffres : EAN-8, UPC, EAN-13, GTIN-14.
     var isBarcodeLike: Bool { (8...14).contains(count) && allSatisfy { $0.isASCII && $0.isNumber } }
+    /// Phrase dont « 60 % », « mot » ou « ? » ne se coupent pas en fin de ligne (espaces insécables du français).
+    var unbroken: String {
+        replacingOccurrences(of: " (?=[%€»:;!?])", with: Fmt.nbsp, options: .regularExpression)
+            .replacingOccurrences(of: "« ", with: "«" + Fmt.nbsp)
+    }
 }
 
 extension Error {
@@ -80,9 +85,9 @@ enum Fmt {
         return date.formatted(.dateTime.day().month(.abbreviated).year().locale(french))
     }
 
-    /// Assemble les morceaux non vides avec " · ".
+    /// Assemble les morceaux non vides avec « · », qui ne commence jamais une ligne.
     static func join(_ parts: String?...) -> String {
-        parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\(nbsp)· ")
     }
 
     /// Prix d'un carburant au litre : "1,849 €" ; sans le signe sur une carte, où la place manque.
@@ -454,8 +459,8 @@ struct AlertRow: View {
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline)
-                Text(text)
+                Text(title.unbroken).font(.headline)
+                Text(text.unbroken)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -770,7 +775,7 @@ struct LocationNeededView: View {
             }
         } else {
             ContentUnavailableView {
-                ProgressView()
+                Spinner()
                     .controlSize(.large)
             } description: {
                 Text(model.locationManager.lastError ?? "Recherche de votre position…")

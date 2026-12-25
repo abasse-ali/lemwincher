@@ -58,8 +58,11 @@ struct ContentView: View {
             if !model.isUITest {
                 if model.settings.hasSeenOnboarding { model.locationManager.request() }
                 Signature.planReminders()
+                AwayCheck.plan()
             }
             await UpdateWatch.shared.look()
+            // L'accueil la montre : pas besoin d'une notification en plus.
+            UpdateWatch.shared.markSeen()
             // Rayons suivis (relus au plus toutes les 12 h), après les magasins et les prix de l'écran.
             try? await Task.sleep(for: .seconds(8))
             guard !Task.isCancelled else { return }

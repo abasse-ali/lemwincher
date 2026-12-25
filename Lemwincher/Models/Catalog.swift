@@ -133,8 +133,10 @@ enum BrandName {
                 // « bouton-d-or » → « Bouton d'Or »
                 elided = (words.isEmpty ? piece.uppercased() : piece) + "'"
             } else {
+                // « reflets-de-france » → « Reflets de France », « nestle-dessert » → « Nestlé Dessert »
                 let small = !words.isEmpty && elided.isEmpty && smallWords.contains(piece)
-                words.append(elided + (small ? piece : piece.prefix(1).uppercased() + piece.dropFirst()))
+                let capital: String = piece.prefix(1).uppercased() + piece.dropFirst()
+                words.append(elided + (small ? piece : known[piece] ?? capital))
                 elided = ""
             }
         }
@@ -146,13 +148,15 @@ enum BrandName {
 
     /// Marques courantes que leur raccourci ne permet pas de deviner (accents, signes).
     private static let known = [
-        "benedicta": "Bénédicta", "brets": "Bret's", "c-est-qui-le-patron": "C'est qui le Patron ?!",
-        "coca-cola": "Coca-Cola", "coeur-de-lion": "Cœur de Lion", "connetable": "Connétable",
-        "cote-d-or": "Côte d'Or", "d-aucy": "d'aucy", "delisse": "Délisse", "elle-vire": "Elle & Vire",
-        "ethiquable": "Éthiquable", "fin-carre": "Fin Carré", "gerble": "Gerblé", "hepar": "Hépar",
+        "benedicta": "Bénédicta", "bledina": "Blédina", "brets": "Bret's",
+        "c-est-qui-le-patron": "C'est qui le Patron ?!", "coca-cola": "Coca-Cola", "coeur-de-lion": "Cœur de Lion",
+        "connetable": "Connétable", "cote-d-or": "Côte d'Or", "d-aucy": "d'aucy", "delisse": "Délisse",
+        "elle-vire": "Elle & Vire", "ethiquable": "Éthiquable", "fin-carre": "Fin Carré", "gerble": "Gerblé",
+        "good-gout": "Good Goût", "haagen-dazs": "Häagen-Dazs", "hepar": "Hépar",
         "itineraire-de-nos-regions": "Itinéraire de nos Régions", "j-d-gross": "J. D. Gross",
-        "jardin-bio-etic": "Jardin Bio étic", "m-m-s": "M&M's", "maitre-coq": "Maître Coq",
-        "marque-repere": "Marque Repère", "nescafe": "Nescafé", "nestle": "Nestlé", "paturages": "Pâturages",
+        "jardin-bio-etic": "Jardin Bio étic", "la-mere-poulard": "La Mère Poulard", "m-m-s": "M&M's",
+        "maitre-coq": "Maître Coq", "marque-repere": "Marque Repère", "mcvitie-s": "McVitie's",
+        "nescafe": "Nescafé", "nestle": "Nestlé", "paturages": "Pâturages", "pom-potes": "Pom'Potes",
         "president": "Président", "saint-eloi": "Saint Éloi", "st-moret": "St Môret",
     ]
 }
