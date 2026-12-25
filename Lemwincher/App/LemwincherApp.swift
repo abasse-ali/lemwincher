@@ -6,7 +6,9 @@ struct LemwincherApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        Notifier.showWhileOpen()
+        Notifier.listen()
+        AwayCheck.register()
+        EssaiFond.prepare()
         Log.info(.app, "Ouverture de Lemwincher \(AppLog.appVersion)",
                  details: "iOS \(AppLog.systemVersion) · \(AppLog.deviceModel)")
     }
@@ -22,23 +24,13 @@ struct LemwincherApp: App {
             // `inactive` aussi : fermée depuis le sélecteur d'apps, elle ne passe pas toujours en arrière-plan.
             guard phase != .active else { return }
             model.save()
-            if phase == .background, !model.state.watchlist.isEmpty, !model.isUITest {
-                Notifier.scheduleBackgroundRefresh()
-            }
+            if phase == .background, !model.isUITest { AwayCheck.plan() }
+            if phase == .background { EssaiFond.start() }
         }
-        .backgroundTask(.appRefresh(Notifier.refreshTaskID)) {
-            await LemwincherApp.refreshWatchlistInBackground()
-        }
-    }
-
-    /// Lancé par iOS de temps en temps : vérifie les prix suivis et prévient en cas de baisse.
-    private static func refreshWatchlistInBackground() async {
-        let model = AppModel.shared
-        model.reloadIfNeeded()
-        await model.checkWatchlist(notify: true)
-        model.save()
-        if !model.state.watchlist.isEmpty {
-            Notifier.scheduleBackgroundRefresh()
+        // Le réveil court d'iOS : 30 secondes en tout.
+        .backgroundTask(.appRefresh(AwayCheck.shortTask)) {
+            AwayCheck.plan()
+            await AwayCheck.run(seconds: 25)
         }
     }
 }

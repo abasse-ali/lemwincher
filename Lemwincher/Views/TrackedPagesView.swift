@@ -27,7 +27,7 @@ struct TrackedPagesSection: View {
                     Text("Mes rayons en ligne")
                     Spacer()
                     if model.trackedRefreshing {
-                        ProgressView().controlSize(.small)
+                        Spinner().controlSize(.small)
                     } else {
                         Button("Mettre à jour") {
                             Task { await model.refreshTrackedPages(force: true) }
@@ -110,7 +110,7 @@ struct TrackedPageView: View {
                             Label("Mettre à jour maintenant", systemImage: "arrow.clockwise")
                             if model.trackedRefreshing {
                                 Spacer()
-                                ProgressView()
+                                Spinner()
                             }
                         }
                     }

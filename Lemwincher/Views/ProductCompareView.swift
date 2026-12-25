@@ -192,7 +192,7 @@ struct ProductCompareView: View {
                 .accessibilityElement(children: .combine)
             } else if loading {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    Spinner()
                     Text("Recherche des prix…")
                         .foregroundStyle(.secondary)
                 }
@@ -289,7 +289,7 @@ struct ProductCompareView: View {
             }
             if loading && rows.isEmpty && farther.isEmpty {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    Spinner()
                     Text("Recherche des prix…").foregroundStyle(.secondary)
                 }
             }
@@ -414,7 +414,7 @@ struct ProductCompareView: View {
                         }
                     } else if alternativesLoading {
                         HStack(spacing: 10) {
-                            ProgressView()
+                            Spinner()
                             Text("Recherche de produits semblables…").foregroundStyle(.secondary)
                         }
                     } else {

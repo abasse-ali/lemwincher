@@ -153,6 +153,8 @@ final class LemwincherUITests: XCTestCase {
             let cheapest = app.buttons["Moins chers"].firstMatch
             if cheapest.waitForExistence(timeout: 5) {
                 cheapest.tap()
+                sleep(1)
+                snapshot("21a-rayon-chargement")
                 sleep(10)
                 snapshot("21b-rayon-moins-chers")
             }
@@ -364,7 +366,8 @@ final class LemwincherUITests: XCTestCase {
         XCTAssertTrue(element("storesMap").waitForExistence(timeout: 30))
         tap("settingsButton")
         for (row, name) in [("Zone", "72-zone"), ("Magasins favoris", "73-magasins-favoris"),
-                            ("Alimentation et cuisine", "74-cuisine"), ("Sauvegarde", "75-sauvegarde"),
+                            ("Alimentation et cuisine", "74-cuisine"), ("Notifications", "74b-notifications"),
+                            ("Sauvegarde", "75-sauvegarde"),
                             ("Partager mes prix", "76-partager"), ("D'où viennent les données", "77-sources"),
                             ("Journal de l'app", "78-journal")] {
             let line = app.staticTexts[row].firstMatch

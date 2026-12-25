@@ -120,7 +120,7 @@ final class FormattingTests: XCTestCase {
     }
 
     func testJoinFuelAndPercent() {
-        XCTAssertEqual(Fmt.join("a", nil, "", "b"), "a · b")
+        XCTAssertEqual(Fmt.join("a", nil, "", "b"), "a\u{A0}· b")
         XCTAssertEqual(Fmt.fuel(1.849), "1,849\u{00A0}€")
         XCTAssertEqual(Fmt.fuel(1.849, symbol: false), "1,849", "sur la carte, le prix tient dans son étiquette")
         XCTAssertEqual(Fmt.percent(8.4), "+8\u{00A0}%")

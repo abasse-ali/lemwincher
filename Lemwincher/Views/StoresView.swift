@@ -266,7 +266,7 @@ struct StoresView: View {
         return Section {
             if model.storesLoading && model.stores.isEmpty {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    Spinner()
                     Text("Recherche des magasins…").foregroundStyle(.secondary)
                 }
             }
@@ -333,7 +333,7 @@ struct StoresView: View {
         }
         if planSearching || !planResults.isEmpty {
             Section("Plus loin, d'après Plans") {
-                if planResults.isEmpty { ProgressView() }
+                if planResults.isEmpty { Spinner() }
                 ForEach(planResults) { store in
                     NavigationLink(value: store) { row(store, favorite: model.isFavorite(store)) }
                 }
@@ -436,7 +436,7 @@ struct ChainRankingView: View {
             if model.chainIndex == nil {
                 if model.chainIndexLoading {
                     ContentUnavailableView {
-                        ProgressView()
+                        Spinner()
                     } description: {
                         Text("Calcul du classement…")
                     }
