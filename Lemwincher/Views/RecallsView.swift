@@ -51,7 +51,7 @@ struct RecallsView: View {
             Section {
                 if model.recallsLoading && list.isEmpty {
                     HStack(spacing: 10) {
-                        ProgressView()
+                        Spinner()
                         Text("Chargement des rappels…").foregroundStyle(.secondary)
                     }
                 }

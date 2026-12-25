@@ -104,6 +104,18 @@ struct OpenRecipesIntent: AppIntent {
     }
 }
 
+/// Sans ouvrir l'app : à mettre dans une automatisation de Raccourcis, pour être prévenu chaque jour à la même heure
+/// (étapes dans Réglages › Notifications).
+struct CheckPricesIntent: AppIntent {
+    static var title: LocalizedStringResource = "Vérifier les prix"
+    static var description = IntentDescription("Cherche les baisses de prix de vos produits et rayons suivis, sans ouvrir l'app. Une notification vous prévient s'il y en a.")
+
+    /// iOS laisse 30 secondes. Pas de phrase en réponse : elle s'afficherait à chaque fois, même sans baisse.
+    func perform() async throws -> some IntentResult & ReturnsValue<Int> {
+        .result(value: await AwayCheck.run(seconds: 25, chosenTime: true))
+    }
+}
+
 struct LemwincherShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: OpenRecipesIntent(),
@@ -146,5 +158,11 @@ struct LemwincherShortcuts: AppShortcutsProvider {
                     ],
                     shortTitle: "Comparer un prix",
                     systemImageName: "barcode.viewfinder")
+        AppShortcut(intent: CheckPricesIntent(),
+                    phrases: [
+                        "Vérifie les prix \(.applicationName)",
+                    ],
+                    shortTitle: "Vérifier les prix",
+                    systemImageName: "bell")
     }
 }

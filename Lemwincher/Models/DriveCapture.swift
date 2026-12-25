@@ -705,6 +705,12 @@ enum DriveCaptureParser {
       return list;
     }
     function isMain(el) { return el === (document.scrollingElement || document.documentElement); }
+    // App fermée, l'iPhone ne dessine plus la page et n'annonce plus qu'elle défile : on le dit nous-mêmes,
+    // sinon les sites qui chargent leurs produits en défilant n'en chargeraient plus.
+    function tellScroll(el) {
+      if (document.visibilityState !== 'hidden') return;
+      (isMain(el) ? document : el).dispatchEvent(new Event('scroll', { bubbles: isMain(el) }));
+    }
     // Avance d'environ un écran dans chaque bloc qui défile ; vrai si quelque chose a bougé.
     function scrollStep() {
       var moved = false;
@@ -713,7 +719,7 @@ enum DriveCaptureParser {
         var before = isMain(el) ? window.scrollY : el.scrollTop;
         if (isMain(el)) { window.scrollTo(0, before + view * 0.8); } else { el.scrollTop = before + view * 0.8; }
         var after = isMain(el) ? window.scrollY : el.scrollTop;
-        if (after > before + 2) moved = true;
+        if (after > before + 2) { moved = true; tellScroll(el); }
       });
       return moved;
     }

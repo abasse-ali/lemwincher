@@ -260,7 +260,8 @@ final class CatalogTests: XCTestCase {
         for (raw, expected) in ["xx:Yoplait": "Yoplait", "xx:danone": "Danone", "xx:bouton-d-or": "Bouton d'Or",
                                 "xx:lay-s": "Lay's", "xx:ben-s-original": "Ben's Original", "xx:u": "U",
                                 "xx:reflets-de-france": "Reflets de France", "xx:la-baleine": "La Baleine",
-                                "xx:l-atelier-blini": "L'Atelier Blini", "xx:nestle": "Nestlé", "xx:siggi's": "siggi's",
+                                "xx:l-atelier-blini": "L'Atelier Blini", "xx:nestle": "Nestlé",
+                                "xx:nestle-dessert": "Nestlé Dessert", "xx:siggi's": "siggi's",
                                 "xx:L'étal du boucher": "L'étal du boucher", " Ferrero ": "Ferrero"] {
             XCTAssertEqual(BrandName.readable(raw), expected)
         }
@@ -306,6 +307,11 @@ final class CatalogTests: XCTestCase {
         XCTAssertEqual(CatalogAPI.searchWords("Pâtes à l’œuf"), "pâtes à l’œuf")
         XCTAssertEqual(CatalogAPI.searchWords("M&M's demi-écrémé"), "m&m's demi-écrémé")
         XCTAssertEqual(CatalogAPI.searchWords(nil), "")
+    }
+
+    func testSentencesKeepTheirSignsTogether() {
+        XCTAssertEqual("« Lait » revient 60 % moins cher : vraiment ?".unbroken,
+                       "«\u{A0}Lait\u{A0}» revient 60\u{A0}% moins cher\u{A0}: vraiment\u{A0}?")
     }
 
     /// Le détail technique d'une erreur ne s'affiche jamais : il est pour le journal.

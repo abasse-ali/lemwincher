@@ -339,7 +339,7 @@ struct ShoppingListView: View {
             if basket.stores.isEmpty {
                 if loading {
                     HStack(spacing: 10) {
-                        ProgressView()
+                        Spinner()
                         Text("Comparaison des prix…").foregroundStyle(.secondary)
                     }
                 } else if noAnswer {
@@ -872,7 +872,7 @@ struct ProductChoicesView: View {
             // La recherche continue si on replie l'article.
             if !results.loaded {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    Spinner()
                     Text(items.isEmpty ? "Recherche des produits et de leurs prix…" : "Recherche d'autres produits…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -886,7 +886,7 @@ struct ProductChoicesView: View {
                     HStack {
                         Text("Plus de produits")
                         Spacer()
-                        if results.loading { ProgressView() }
+                        if results.loading { Spinner() }
                     }
                     .font(.subheadline)
                 }
