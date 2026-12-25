@@ -151,7 +151,7 @@ struct PromotionsView: View {
         .overlay {
             if deals.isEmpty {
                 if model.promosLoading {
-                    ProgressView()
+                    Spinner()
                 } else if query.trimmed.isEmpty {
                     ContentUnavailableView("Aucune promo en ce moment", systemImage: "tag",
                                            description: Text("Ouvrez le site d'un magasin et touchez « Lire les prix » : ses promos s'afficheront ici."))

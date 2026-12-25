@@ -448,10 +448,10 @@ final class AppModel {
         }
     }
 
-    /// Vérifie (une fois par session) si ces produits font l'objet d'un rappel en cours.
+    /// Vérifie si ces produits font l'objet d'un rappel en cours : une fois par session, ou de nouveau (`again`).
     @MainActor
-    func checkRecalls(for codes: [String]) async {
-        let pending = Array(Set(codes.filter { $0.isBarcodeLike && !checkedRecallCodes.contains($0) }))
+    func checkRecalls(for codes: [String], again: Bool = false) async {
+        let pending = Array(Set(codes.filter { $0.isBarcodeLike && (again || !checkedRecallCodes.contains($0)) }))
         guard !pending.isEmpty else { return }
         guard let recalls = try? await GovDataAPI.recalls(forBarcodes: pending) else { return }
         for code in pending { checkedRecallCodes.insert(code) }
@@ -521,7 +521,8 @@ final class AppModel {
         state.watchlist.compactMap(\.lastChecked).min()
     }
 
-    /// Cherche de nouveaux prix pour les produits suivis. Renvoie le nombre de baisses trouvées.
+    /// Cherche de nouveaux prix pour les produits suivis. `notify` (app fermée) : prévient des baisses.
+    /// Renvoie leur nombre.
     @MainActor
     @discardableResult
     func checkWatchlist(notify: Bool) async -> Int {
@@ -535,7 +536,7 @@ final class AppModel {
         let found = await OpenPricesAPI.pricesNear(productCodes: items.map(\.product).filter { !$0.isCustom }.map(\.code),
                                                    lat: reference.coordinate.latitude,
                                                    lon: reference.coordinate.longitude, radiusKm: radiusKm)
-        var drops = 0
+        var alerts: [String] = []
         var checked = 0
         for item in items {
             var observations: [PriceObservation] = []
@@ -555,13 +556,14 @@ final class AppModel {
                 state.watchlist[index] = outcome.item
             }
             if let alert = outcome.alert {
-                drops += 1
+                alerts.append(alert)
                 Log.success(.prices, alert)
-                if notify {
-                    Notifier.notify(title: "Baisse de prix", body: alert, id: "suivi-\(item.id)")
-                }
             }
         }
+        if notify, let news = WatchEvaluator.notification(for: alerts) {
+            Notifier.announce(title: news.title, body: news.body, id: "suivi")
+        }
+        let drops = alerts.count
         Log.info(.prices, "\(checked) prix suivi\(checked > 1 ? "s" : "") vérifié\(checked > 1 ? "s" : "") sur \(items.count) : \(drops) baisse\(drops > 1 ? "s" : "")")
         return drops
     }
@@ -994,25 +996,35 @@ final class AppModel {
                                                   store: store,
                                                   productCodes: Array(Set(codes)).sorted(),
                                                   lastChecked: Date()))
+            // Pour prévenir des baisses.
+            if !isUITest { Task { await Notifier.requestPermission() } }
         }
         return result.updates
     }
 
     /// Relit les rayons suivis (ceux qui n'ont pas été lus depuis 12 h, ou `only` tout de suite) dans un
-    /// navigateur invisible, met à jour leurs prix et prévient des baisses.
+    /// navigateur invisible, met à jour leurs prix et prévient des baisses. Renvoie le nombre de produits en baisse.
+    /// `until` : l'app est fermée, et iOS reprend la main à cette heure-là.
     @MainActor
-    func refreshTrackedPages(only id: UUID? = nil, force: Bool = false) async {
+    @discardableResult
+    func refreshTrackedPages(only id: UUID? = nil, force: Bool = false, until end: Date? = nil) async -> Int {
         // Pendant les tests d'interface : seulement sur demande (bouton « Mettre à jour maintenant »).
-        guard !trackedRefreshing, !isUITest || id != nil || force else { return }
-        let due = state.trackedPages.filter { page in
+        guard !trackedRefreshing, !isUITest || id != nil || force else { return 0 }
+        var due = state.trackedPages.filter { page in
             if let id { return page.id == id }
             return force || page.isDue()
         }
-        guard !due.isEmpty else { return }
+        guard !due.isEmpty else { return 0 }
+        let away = end != nil
+        // App fermée, le temps manque souvent pour tout lire : jamais les mêmes en premier.
+        if away { due.shuffle() }
         trackedRefreshing = true
         defer { trackedRefreshing = false }
         let currency = state.settings.currency
+        var drops = 0
         for var page in due {
+            // Moins de dix secondes ne suffisent pas à ouvrir une page et à la lire.
+            if let end, end.timeIntervalSinceNow < 10 || Task.isCancelled { break }
             guard let url = URL(string: page.url) else { continue }
             // La page dit son drive (Leclerc : « magasin-123121 ») : rayon rattaché par erreur à un autre
             // magasin de l'enseigne -> rendu au bon magasin.
@@ -1028,11 +1040,19 @@ final class AppModel {
             let session = CaptureSession(viewport: CGRect(x: 0, y: 0, width: 390, height: 844), siteStore: page.store)
             // Dans la fenêtre (derrière l'interface) : le site charge tous ses produits comme à l'écran.
             session.attachBehindInterface()
-            let json = await session.capture(url: url, maxMs: 60_000)
+            let json = await session.capture(url: url, until: end)
             session.detachFromInterface()
             let items = DriveCaptureParser.parse(json)
             guard let index = state.trackedPages.firstIndex(where: { $0.id == page.id }) else { continue }
-            state.trackedPages[index].lastChecked = Date()
+            if away && items.isEmpty {
+                // Certains sites n'affichent rien quand l'écran est éteint : ce n'est pas une erreur.
+                Log.info(.tracked, "Rayon « \(page.shortTitle) » (\(page.siteName)) : rien de lu app fermée")
+                continue
+            }
+            // App fermée, la lecture peut s'arrêter en route : le rayon sera alors relu à la prochaine ouverture.
+            if !away || items.count * 10 >= page.productCodes.count * 8 {
+                state.trackedPages[index].lastChecked = Date()
+            }
             guard !items.isEmpty else {
                 state.trackedPages[index].lastError = "Aucun prix lu : la page a peut-être changé, ou le site demande de choisir le magasin."
                 Log.warning(.tracked, "Rayon « \(page.shortTitle) » (\(page.siteName)) : aucun prix lu",
@@ -1048,11 +1068,18 @@ final class AppModel {
             state.trackedPages[index].lastError = nil
             Log.success(.tracked, "Rayon « \(page.shortTitle) » (\(page.siteName)) mis à jour : \(items.count) prix",
                         details: CaptureUpdater.changesText(result.updates))
+            drops += result.updates.filter(\.isDrop).count
             if !isUITest,
                let summary = CaptureUpdater.dropsSummary(result.updates, currency: currency, storeName: page.store.name) {
-                Notifier.notify(title: "Baisse de prix · \(page.shortTitle)", body: summary, id: "rayon-\(page.id.uuidString)")
+                let title = "Baisse de prix · \(page.shortTitle)", id = "rayon-\(page.id.uuidString)"
+                if away {
+                    Notifier.announce(title: title, body: summary, id: id)
+                } else {
+                    Notifier.notify(title: title, body: summary, id: id)
+                }
             }
         }
+        return drops
     }
 
     /// Derniers prix des produits d'un rayon suivi, avec le prix précédent (pour ↓ ↑).

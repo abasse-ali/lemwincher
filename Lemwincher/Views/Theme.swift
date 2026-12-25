@@ -257,6 +257,16 @@ struct Track: View {
     }
 }
 
+/// Rond qui tourne. Celui d'iOS reste invisible quand une liste réutilise sa ligne : on en fait un neuf à chaque fois.
+struct Spinner: View {
+    @State private var id = UUID()
+
+    var body: some View {
+        ZStack { ProgressView().id(id) }
+            .onAppear { id = UUID() }
+    }
+}
+
 /// Quelque chose n'a pas marché : le seul texte d'une page avec du rouge.
 struct TroubleLabel: View {
     let text: String
@@ -265,7 +275,7 @@ struct TroubleLabel: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
-            Text(text)
+            Text(text.unbroken)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .font(.subheadline)
@@ -280,7 +290,7 @@ extension View {
             .overlay {
                 if let text {
                     VStack(spacing: 14) {
-                        ProgressView().controlSize(.large)
+                        Spinner().controlSize(.large)
                         Text(text).font(.subheadline)
                     }
                     .padding(28)

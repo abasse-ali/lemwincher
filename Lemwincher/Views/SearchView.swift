@@ -94,7 +94,7 @@ struct SearchView: View {
                     Text("Prix suivis")
                     Spacer()
                     if model.watchChecking {
-                        ProgressView().controlSize(.small)
+                        Spinner().controlSize(.small)
                     }
                 }
             } footer: {
@@ -211,7 +211,7 @@ struct SearchView: View {
             Section {
                 if searching && results.isEmpty {
                     HStack(spacing: 10) {
-                        ProgressView()
+                        Spinner()
                         Text("Recherche…").foregroundStyle(.secondary)
                     }
                 }
@@ -244,7 +244,7 @@ struct SearchView: View {
         Section {
             if catalogLoading && catalog.isEmpty {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    Spinner()
                     Text("Recherche dans le catalogue…").foregroundStyle(.secondary)
                 }
             }
@@ -259,7 +259,7 @@ struct SearchView: View {
             if catalogLoading && !catalog.isEmpty {
                 HStack {
                     Spacer()
-                    ProgressView()
+                    Spinner()
                     Spacer()
                 }
             }
@@ -271,7 +271,9 @@ struct SearchView: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text(catalogTotal > 0 ? "Tous les produits (\(Fmt.count(catalogTotal)))" : "Tous les produits")
+            // Le service s'arrête de compter à 10 000.
+            Text(catalogTotal > 0 ? "Tous les produits (\(catalogTotal >= 10_000 ? "plus de " : "")\(Fmt.count(catalogTotal)))"
+                                  : "Tous les produits")
         }
     }
 

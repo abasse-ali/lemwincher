@@ -23,17 +23,28 @@ final class UpdateWatch {
     private static let latest = URL(string: "https://api.github.com/repos/abasse-ali/lemwincher/releases/latest")!
     private static let releaseKey = "derniereVersion"
     private static let dateKey = "derniereVersionLueLe"
+    private static let seenKey = "derniereVersionAnnoncee"
 
     /// Numéro de cette version (celui de sa compilation sur GitHub).
     static var current: Int {
         Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") ?? 0
     }
 
+    /// Une version plus récente dont l'utilisateur n'a encore rien su, ni ici ni par une notification.
+    var unseen: Release? {
+        available.flatMap { $0.number > UserDefaults.standard.integer(forKey: Self.seenKey) ? $0 : nil }
+    }
+
+    func markSeen() {
+        guard let available else { return }
+        UserDefaults.standard.set(available.number, forKey: Self.seenKey)
+    }
+
     /// Regarde deux fois par jour au plus (`force` : tout de suite) ; ce qui a été trouvé est gardé.
     /// Renvoie false si GitHub n'a pas répondu.
     @MainActor
     @discardableResult
-    func look(force: Bool = false) async -> Bool {
+    func look(force: Bool = false, every interval: TimeInterval = 12 * 3600) async -> Bool {
         hasAltStore = Self.isDemo || AltStore.isInstalled
         guard !ProcessInfo.processInfo.arguments.contains("-uitest") else {
             if Self.isDemo {
@@ -44,7 +55,7 @@ final class UpdateWatch {
         let defaults = UserDefaults.standard
         show(defaults.data(forKey: Self.releaseKey).flatMap { try? JSONDecoder().decode(Release.self, from: $0) })
         let last = defaults.object(forKey: Self.dateKey) as? Date ?? .distantPast
-        guard force || abs(Date().timeIntervalSince(last)) > 43_200 else { return true }
+        guard force || abs(Date().timeIntervalSince(last)) > interval else { return true }
 
         var request = URLRequest(url: Self.latest)
         request.timeoutInterval = 15

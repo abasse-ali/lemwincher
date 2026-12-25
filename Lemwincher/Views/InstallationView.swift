@@ -135,7 +135,7 @@ struct InstallationPage: View {
                         Task { await search() }
                     } label: {
                         LabeledContent {
-                            if searching { ProgressView() } else if let answer { Text(answer) }
+                            if searching { Spinner() } else if let answer { Text(answer) }
                         } label: {
                             Label("Chercher une nouvelle version", systemImage: "arrow.clockwise")
                         }

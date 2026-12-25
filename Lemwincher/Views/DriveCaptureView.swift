@@ -83,22 +83,64 @@ final class CaptureSession: NSObject, ObservableObject, WKScriptMessageHandler, 
         finishLoad(false)
     }
 
-    /// Charge la page, laisse le site afficher ses produits (3 s), puis lit tout ce qu'elle contient.
+    /// Charge la page, laisse le site afficher ses produits (3 s), puis lit tout ce qu'elle contient, en une minute.
+    /// `until` (app fermée) : l'heure à laquelle iOS reprend la main ; ce qui a été lu est rendu juste avant.
     @MainActor
-    func capture(url: URL, maxMs: Int) async -> String {
+    func capture(url: URL, until end: Date? = nil) async -> String {
+        await withTaskCancellationHandler {
+            await read(url, until: end)
+        } onCancel: {
+            // App ouverte, une lecture commencée va au bout.
+            if end != nil { Task { @MainActor in self.giveUp() } }
+        }
+    }
+
+    @MainActor
+    private func read(_ url: URL, until end: Date?) async -> String {
+        let opened = await withCheckedContinuation { continuation in
+            load(url) { continuation.resume(returning: $0) }
+        }
+        guard opened else { return "[]" }
         await withCheckedContinuation { continuation in
-            load(url) { [weak self] ok in
-                guard let self, ok else {
-                    continuation.resume(returning: "[]")
-                    return
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { continuation.resume() }
+        }
+        // Cinq secondes de marge pour rendre ce qui a été lu.
+        let seconds = end.map { min(60, $0.timeIntervalSinceNow - 5) } ?? 60
+        guard seconds > 1, !gaveUp else { return "[]" }
+        return await withCheckedContinuation { continuation in
+            start(script: DriveCaptureParser.captureScript(maxMs: Int(seconds * 1000))) { continuation.resume(returning: $0) }
+            if end != nil { stayAwake(for: seconds) }
+        }
+    }
+
+    /// App fermée, iOS endort la page dès qu'on ne lui demande plus rien : une question par seconde la garde éveillée,
+    /// puis on lui demande ce qu'elle a lu.
+    @MainActor
+    private func stayAwake(for seconds: Double) {
+        let current = token
+        let end = Date().addingTimeInterval(seconds)
+        Task { [weak self] in
+            var stopped = false
+            while let self, self.token == current, self.running {
+                if !stopped && Date() >= end {
+                    stopped = true
+                    self.stop()
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                    self.start(script: DriveCaptureParser.captureScript(maxMs: maxMs)) { json in
-                        continuation.resume(returning: json)
-                    }
-                }
+                self.webView.evaluateJavaScript("0") { _, _ in }
+                try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    private var gaveUp = false
+
+    /// iOS reprend la main : la lecture s'arrête là.
+    @MainActor
+    private func giveUp() {
+        gaveUp = true
+        webView.stopLoading()
+        finishLoad(false)
+        onDone?("[]")
     }
 
     /// Lecture en cours : identifiant (une réponse tardive d'une lecture précédente est ignorée) et suite.
@@ -399,7 +441,7 @@ struct DriveCaptureView: View {
     /// Pendant la lecture : nombre de produits déjà lus, et « Arrêter » pour vérifier ce qui est lu.
     private var progressCard: some View {
         HStack(spacing: 12) {
-            ProgressView()
+            Spinner()
             VStack(alignment: .leading, spacing: 2) {
                 Text("Lecture des prix…")
                     .font(.headline)
@@ -567,7 +609,7 @@ struct CaptureReviewView: View {
                             .tint(Color.brandFill)
                             .accessibilityIdentifier("trackPage")
                     } footer: {
-                        Text("Ses prix sont relus quand vous ouvrez l'app, et vous êtes prévenu des baisses.")
+                        Text("Ses prix sont relus quand vous ouvrez l'app, et si possible quand elle est fermée. Une notification vous prévient des baisses.")
                     }
                 }
 

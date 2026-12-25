@@ -1,12 +1,9 @@
 import Foundation
 import UserNotifications
-import BackgroundTasks
 
-/// Notifications locales (baisses de prix) et vérification en arrière-plan.
+/// Notifications de l'app (baisses de prix, budget, nouvelle version, renouvellement) : elles partent de l'iPhone
+/// lui-même. Ce qui est cherché app fermée est dans AwayCheck.swift.
 enum Notifier {
-    /// Doit correspondre à BGTaskSchedulerPermittedIdentifiers (Config/Lemwincher-Info.plist).
-    static let refreshTaskID = "com.lemwincher.app.refresh"
-
     @discardableResult
     static func requestPermission() async -> Bool {
         let center = UNUserNotificationCenter.current()
@@ -17,30 +14,37 @@ enum Notifier {
         }
     }
 
-    static func notify(title: String, body: String, id: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request) { _ in }
-    }
-
     /// Ce que l'utilisateur a répondu à la demande d'afficher les notifications.
     static func permission() async -> UNAuthorizationStatus {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    /// Tout de suite.
+    static func notify(title: String, body: String, id: String) {
+        add(id: id, title: title, body: body, after: nil)
     }
 
     /// Notification à une date (rien si elle est déjà passée).
     static func schedule(id: String, title: String, body: String, at date: Date) {
         let delay = date.timeIntervalSinceNow
         guard delay > 1 else { return }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { _ in }
+        add(id: id, title: title, body: body, after: delay)
+    }
+
+    /// Trouvé app fermée : tout de suite en journée, au matin si c'est la nuit.
+    static func announce(title: String, body: String, id: String) {
+        if let morning = morning(after: Date()) {
+            schedule(id: id, title: title, body: body, at: morning)
+        } else {
+            notify(title: title, body: body, id: id)
+        }
+    }
+
+    /// Entre 22 h et 8 h : 8 heures, le matin qui suit. En journée : nil.
+    static func morning(after date: Date, calendar: Calendar = .current) -> Date? {
+        let hour = calendar.component(.hour, from: date)
+        guard hour >= 22 || hour < 8 else { return nil }
+        return calendar.nextDate(after: date, matching: DateComponents(hour: 8, minute: 0), matchingPolicy: .nextTime)
     }
 
     static func cancel(_ ids: [String]) {
@@ -49,25 +53,49 @@ enum Notifier {
         center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
-    /// Affiche aussi les notifications quand l'app est ouverte (alertes de budget, baisses de prix).
-    static func showWhileOpen() {
-        UNUserNotificationCenter.current().delegate = ForegroundNotifications.shared
+    private static func add(id: String, title: String, body: String, after delay: TimeInterval?) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { _ in }
     }
 
-    /// Demande à iOS de relancer l'app en arrière-plan dans quelques heures pour vérifier les prix suivis.
-    static func scheduleBackgroundRefresh() {
-        let request = BGAppRefreshTaskRequest(identifier: refreshTaskID)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 6 * 3600)
-        try? BGTaskScheduler.shared.submit(request)
+    /// Affiche aussi les notifications quand l'app est ouverte, et ouvre le bon onglet quand on en touche une.
+    static func listen() {
+        UNUserNotificationCenter.current().delegate = NotificationListener.shared
+    }
+
+    /// L'onglet dont parle une notification, d'après son identifiant.
+    static func tab(for id: String) -> AppTab? {
+        let tabs: [(start: String, tab: AppTab)] = [
+            ("suivi", .compare), ("rayon", .compare), ("rappel", .compare), ("budget", .budget),
+            ("cuisine", .recipes), ("version", .stores), ("signature", .stores),
+        ]
+        return tabs.first { id.hasPrefix($0.start) }?.tab
     }
 }
 
-final class ForegroundNotifications: NSObject, UNUserNotificationCenterDelegate {
-    static let shared = ForegroundNotifications()
+final class NotificationListener: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationListener()
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.identifier
+        DispatchQueue.main.async {
+            if let tab = Notifier.tab(for: id) {
+                AppModel.shared.showSettings = false
+                AppModel.shared.selectedTab = tab
+            }
+            completionHandler()
+        }
     }
 }

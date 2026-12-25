@@ -1,11 +1,9 @@
 name: Captures d'écran
 
-# Tous les écrans de l'app sur simulateur (données de démonstration, Toulouse), un parcours par onglet, en même temps,
-# et les tests unitaires. À part de la publication : sur les branches lab/…, ou à la demande.
+# Essai provisoire : l'app publiée (Xcode 26.6) sous iOS 27, une fois la machine calmée.
 on:
   push:
     branches: ["lab/**"]
-  workflow_dispatch:
 
 concurrency:
   group: captures-${{ github.ref }}
@@ -14,36 +12,28 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-
 jobs:
   compiler:
     name: Compiler
     runs-on: macos-26-intel
     timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-
       - name: Générer le projet Xcode
         run: bash .github/scripts/projet.sh
-
       - name: Compiler l'app et ses tests
         run: |
           set +e
-          xcodebuild build-for-testing \
-            -project Lemwincher.xcodeproj \
-            -scheme Lemwincher \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build-sim \
-            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
-            > build.log 2>&1
+          xcodebuild build-for-testing -project Lemwincher.xcodeproj -scheme Lemwincher \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO > build.log 2>&1
           STATUS=$?
           tail -n 3 build.log
-          [ $STATUS -eq 0 ] || grep -E "error:" build.log | sort -u | head -80 | tee -a "$GITHUB_STEP_SUMMARY"
+          [ $STATUS -eq 0 ] || grep -E "error:" build.log | sort -u | head -80
           [ $STATUS -ne 0 ] || tar -czf produits.tgz -C build-sim/Build Products
           exit $STATUS
-
       - uses: actions/upload-artifact@v4
         with:
           name: produits
@@ -51,70 +41,84 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  parcours:
-    name: ${{ matrix.nom }}
+  ios27:
+    name: iPhone 15, iOS 27
     needs: compiler
-    runs-on: macos-26-intel
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        include:
-          - nom: unitaires
-            tests: LemwincherTests
-          - nom: accueil
-            tests: LemwincherUITests/LemwincherUITests/testOnboarding LemwincherUITests/LemwincherUITests/testNewVersionNotice LemwincherUITests/LemwincherUITests/testSettings
-          - nom: autour
-            tests: LemwincherUITests/LemwincherUITests/testAround
-          - nom: produits
-            tests: LemwincherUITests/LemwincherUITests/testProducts
-          - nom: liste
-            tests: LemwincherUITests/LemwincherUITests/testShoppingList LemwincherUITests/LemwincherUITests/testBudget
-          - nom: recettes
-            tests: LemwincherUITests/LemwincherUITests/testRecipes
-          - nom: site
-            tests: LemwincherUITests/LemwincherUITests/testSiteCapture
-          - nom: clair
-            apparence: light
-            tests: LemwincherUITests/LemwincherUITests/testNewVersionNotice LemwincherUITests/LemwincherUITests/testProducts LemwincherUITests/LemwincherUITests/testBudget
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/download-artifact@v4
         with:
           name: produits
 
-      - name: Démarrer un simulateur iPhone
-        id: sim
-        run: echo "udid=$(bash .github/scripts/simulateur.sh ${{ matrix.apparence || 'dark' }})" >> "$GITHUB_OUTPUT"
-
-      - name: Lancer
+      - name: Démarrer, puis attendre le calme
+        timeout-minutes: 20
         run: |
           set +e
-          tar -xzf produits.tgz
-          ONLY=()
-          for test in ${{ matrix.tests }}; do ONLY+=("-only-testing:$test"); done
-          # Simulateur à peine démarré, parfois trop lent pour lancer les tests ou leur répondre : on recommence.
-          for essai in 1 2 3; do
-            xcodebuild test-without-building \
-              -xctestrun "$(ls Products/*.xctestrun | head -1)" \
-              -destination "id=${{ steps.sim.outputs.udid }}" \
-              "${ONLY[@]}" > tests.log 2>&1
-            STATUS=$?
-            grep -qE "failed to initialize for UI testing|Timed out while evaluating UI query" tests.log || break
-            echo "Essai $essai : simulateur pas prêt"
+          mkdir -p mesures
+          cat > limite <<'FIN'
+          #!/usr/bin/perl
+          my $s = shift; my $p = fork; if (!$p) { exec @ARGV; exit 127 }
+          $SIG{ALRM} = sub { kill 'KILL', $p; print "trop long : @ARGV[0..2]\n"; exit 124 }; alarm $s; waitpid $p, 0; exit $? >> 8;
+          FIN
+          chmod +x limite
+          echo "$(sysctl -n hw.ncpu) processeurs, $(($(sysctl -n hw.memsize) / 1073741824)) Go"
+          sudo mdutil -a -i off > /dev/null 2>&1
+          UDID=$(xcrun simctl create "iPhone de test" com.apple.CoreSimulator.SimDeviceType.iPhone-15 com.apple.CoreSimulator.SimRuntime.iOS-27-0)
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          ./limite 600 xcrun simctl bootstatus "$UDID" -b | tail -1
+          ./limite 30 xcrun simctl ui "$UDID" appearance dark
+          tar -xzf produits.tgz && rm produits.tgz
+          for i in $(seq 1 16); do
+            LOAD=$(sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}')
+            echo "$(date +%H:%M:%S) charge $LOAD ; $(sysctl -n vm.swapusage)"
+            ./limite 25 top -l 1 -n 6 -o cpu -stats pid,command,cpu,mem | tail -6 | tee -a mesures/top.txt
+            awk "BEGIN { exit !($LOAD < 3) }" && break
+            sleep 30
           done
-          grep -E "Executed [0-9]+ tests" tests.log | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
-          [ $STATUS -eq 0 ] || grep -E "error:|Test Case .*failed" tests.log | sort -u | head -80 | tee -a "$GITHUB_STEP_SUMMARY"
-          mkdir -p captures
-          cp "$HOME"/lemwincher-screenshots/* captures/ 2>/dev/null
-          cp tests.log captures/
-          exit $STATUS
+
+      - name: L'app seule
+        if: always()
+        timeout-minutes: 9
+        run: |
+          set +e
+          APP=$(ls -d Products/*-iphonesimulator/Lemwincher.app | head -1)
+          ./limite 240 xcrun simctl install "$UDID" "$APP"; echo "installée : $?"
+          ./limite 90 xcrun simctl launch "$UDID" com.lemwincher.app -uitest; echo "lancée : $?"
+          for i in $(seq 1 24); do
+            sleep 5
+            PID=$(pgrep -x Lemwincher | head -1)
+            echo "$(date +%H:%M:%S) $((i*5)) s : $(ps -p "${PID:-0}" -o %cpu=,time=,rss= | tr -s ' ') ; charge $(sysctl -n vm.loadavg)" | tee -a mesures/seule.txt
+            case $i in 4|12|24) ./limite 25 xcrun simctl io "$UDID" screenshot "mesures/seule-$((i*5)).png" > /dev/null 2>&1;; esac
+          done
+          ./limite 40 sample "$PID" 2 -mayDie -file mesures/pile.txt > /dev/null 2>&1
+          ./limite 30 xcrun simctl terminate "$UDID" com.lemwincher.app
+          exit 0
+
+      - name: Parcours
+        if: always()
+        timeout-minutes: 25
+        run: |
+          set +e
+          (while true; do PID=$(pgrep -x Lemwincher | head -1); echo "$(date -u +%H:%M:%S) $(ps -p "${PID:-0}" -o %cpu=,time=,rss= | tr -s ' ') ; charge $(sysctl -n vm.loadavg)" >> mesures/processeur.txt; sleep 5; done) &
+          SUIVI=$!
+          for test in testAround testSettings testProducts; do
+            rm -rf "$HOME/lemwincher-screenshots"
+            ./limite 460 xcodebuild test-without-building -xctestrun "$(ls Products/*.xctestrun | head -1)" -destination "id=$UDID" \
+              "-only-testing:LemwincherUITests/LemwincherUITests/$test" > "mesures/$test.log" 2>&1
+            echo "$test : $?"
+            mkdir -p "mesures/$test"; cp "$HOME"/lemwincher-screenshots/* "mesures/$test/" 2>/dev/null
+            grep -E "Test Case|error:" "mesures/$test.log" | head -8
+          done
+          kill $SUIVI
+          exit 0
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: captures-${{ matrix.nom }}
-          path: captures
+          name: mesures
+          path: mesures
           if-no-files-found: ignore
