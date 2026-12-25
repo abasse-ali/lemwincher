@@ -235,6 +235,7 @@ struct WeekMenuView: View {
         }
     }
 
+    @ViewBuilder
     private func shoppingSection(_ missing: [String]) -> some View {
         Section {
             Button {
@@ -250,7 +251,10 @@ struct WeekMenuView: View {
             .disabled(missing.isEmpty)
             .accessibilityIdentifier("addWeekShopping")
             .clearListRow(top: 0, bottom: 0)
-            if let message { AddedToListRow(text: message) }
+        }
+        .listSectionSpacing(14)
+        if let message {
+            Section { AddedToListRow(text: message) }
         }
     }
 

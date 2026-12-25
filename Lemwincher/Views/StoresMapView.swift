@@ -88,7 +88,7 @@ struct MapCard<Content: MapContent>: View {
                     .font(.subheadline.weight(.semibold))
                     .frame(width: 40, height: 40)
                     .glassEffect(.regular, in: .circle)
-                    .padding(12)
+                    .padding(MapPins.expandCorner - 40)
             }
         }
         .clipShape(.rect(cornerRadius: Look.corner))
@@ -104,8 +104,8 @@ struct StoresMapCard: View {
         if let center = model.referenceLocation?.coordinate {
             let region = MapPins.region(around: center, covering: model.visibleStores.prefix(8).map(\.coordinate),
                                         size: MapPins.cardSize)
-            let shown = MapPins.spread(model.storesForMap, in: region, size: MapPins.cardSize,
-                                       pin: CGSize(width: 40, height: 40), coordinate: \.coordinate)
+            let shown = MapPins.onCard(model.storesForMap, in: region, pin: CGSize(width: 40, height: 40),
+                                       coordinate: \.coordinate)
             MapCard(region: region) {
                 HomeMapContent(settings: model.settings, pins: shown.map(\.coordinate), region: region)
                 ForEach(shown) { store in

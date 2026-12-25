@@ -52,6 +52,7 @@ struct MyPricesContent: View {
                 }
             }
         }
+        .startsAtTop()
         .navigationTitle("Mes prix")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filter, prompt: "Produit ou magasin")

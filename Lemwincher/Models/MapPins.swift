@@ -4,6 +4,8 @@ import MapKit
 enum MapPins {
     /// Taille d'une carte posée dans une page (`MapCard`) sur l'iPhone 15.
     static let cardSize = CGSize(width: 361, height: 210)
+    /// Coin occupé en bas à droite par son bouton « agrandir », marge comprise.
+    static let expandCorner: CGFloat = 52
 
     /// `items` du plus important au moins important ; `pin` : place d'un repère sur une carte de taille `size`.
     static func spread<Item>(_ items: [Item], in region: MKCoordinateRegion, size: CGSize, pin: CGSize,
@@ -18,6 +20,22 @@ enum MapPins {
             if isFree(place, among: kept.map(\.at), in: region, size: size, pin: pin) { kept.append((item, place)) }
         }
         return kept.map(\.item)
+    }
+
+    /// Les repères d'une carte posée dans une page : entiers, et aucun sous le bouton qui l'agrandit.
+    static func onCard<Item>(_ items: [Item], in region: MKCoordinateRegion, pin: CGSize,
+                             coordinate: (Item) -> CLLocationCoordinate2D) -> [Item] {
+        let half = CGSize(width: pin.width / 2, height: pin.height / 2)
+        let whole = items.filter { item in
+            let place = coordinate(item)
+            let x = cardSize.width * (0.5 + (place.longitude - region.center.longitude) / region.span.longitudeDelta)
+            let y = cardSize.height * (0.5 - (place.latitude - region.center.latitude) / region.span.latitudeDelta)
+            let inside = x >= half.width && x <= cardSize.width - half.width
+                && y >= half.height && y <= cardSize.height - half.height
+            let underButton = x > cardSize.width - expandCorner - half.width && y > cardSize.height - expandCorner - half.height
+            return inside && !underButton
+        }
+        return spread(whole, in: region, size: cardSize, pin: pin, coordinate: coordinate)
     }
 
     /// Un repère à cet endroit n'en toucherait aucun autre.
@@ -42,8 +60,8 @@ enum MapPins {
         let middle = MKMapPoint(center)
         let meters = MKMetersPerMapPointAtLatitude(center.latitude)
         let ratio = max(size.width / max(size.height, 1), 0.5)
-        // Un peu de marge : un repère au bord reste entier.
-        let margin = 2.4
+        // Un dixième de la carte de chaque côté : un repère au bord reste entier.
+        let margin = 2.5
         var height = 1200.0
         for point in points.map({ MKMapPoint($0) }) {
             height = max(height, abs(point.y - middle.y) * meters * margin, abs(point.x - middle.x) * meters * margin / ratio)

@@ -138,6 +138,7 @@ struct TrackedPageView: View {
                     Text("Les prix déjà relevés restent dans « Mes prix ».")
                 }
             }
+            .startsAtTop()
             .navigationTitle(page.shortTitle)
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $filter, prompt: "Filtrer les produits")

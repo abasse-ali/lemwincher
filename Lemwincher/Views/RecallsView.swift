@@ -186,6 +186,7 @@ struct RecallDetailView: View {
                 }
             }
         }
+        .startsAtTop()
         .navigationTitle("Rappel")
         .navigationBarTitleDisplayMode(.inline)
     }

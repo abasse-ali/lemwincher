@@ -93,7 +93,7 @@ struct FuelView: View {
         let nearest = Self.sortedByDistance(ranked, from: model.referenceLocation).prefix(10)
         let points = (ranked.prefix(1) + nearest).map(\.coordinate)
         let region = MapPins.region(around: center, covering: points, size: MapPins.cardSize)
-        let shown = MapPins.spread(ranked, in: region, size: MapPins.cardSize, pin: FuelPin.space, coordinate: \.coordinate)
+        let shown = MapPins.onCard(ranked, in: region, pin: FuelPin.space, coordinate: \.coordinate)
         return MapCard(region: region) {
             HomeMapContent(settings: model.settings, pins: shown.map(\.coordinate), region: region)
             ForEach(shown) { station in

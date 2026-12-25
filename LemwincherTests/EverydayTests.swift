@@ -119,6 +119,23 @@ final class EverydayTests: XCTestCase {
         XCTAssertGreaterThan(alone.span.latitudeDelta, 0.005, "jamais collée au sol")
     }
 
+    func testPinsOnACardAreWholeAndNeverUnderItsButton() {
+        let size = MapPins.cardSize
+        let region = MapPins.region(around: capitole, covering: [], size: size)
+        func place(_ x: Double, _ y: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: region.center.latitude + region.span.latitudeDelta * (0.5 - y / size.height),
+                                   longitude: region.center.longitude + region.span.longitudeDelta * (x / size.width - 0.5))
+        }
+        let items = [("entier", place(100, 100)), ("coupé en haut", place(200, 10)), ("coupé à droite", place(355, 60)),
+                     ("sous le bouton", place(330, 180)), ("à côté du bouton", place(270, 185))]
+        XCTAssertEqual(MapPins.onCard(items, in: region, pin: CGSize(width: 40, height: 40)) { $0.1 }.map(\.0),
+                       ["entier", "à côté du bouton"])
+        // Les magasins sur lesquels la carte est cadrée restent toujours affichés.
+        let north = CLLocationCoordinate2D(latitude: 43.6245, longitude: 1.4433)
+        let wide = MapPins.region(around: capitole, covering: [north], size: size)
+        XCTAssertEqual(MapPins.onCard([("nord", north)], in: wide, pin: CGSize(width: 40, height: 40)) { $0.1 }.map(\.0), ["nord"])
+    }
+
     /// La grande carte est plus haute que large : les magasins à l'est et à l'ouest doivent y être aussi.
     func testBigMapOpensOnEveryStore() throws {
         XCTAssertNil(MapPins.start(around: nil, covering: [capitole]), "sans position, la carte choisit elle-même")

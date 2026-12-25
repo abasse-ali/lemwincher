@@ -88,7 +88,7 @@ La liste, le budget et les recettes restent sur l'iPhone. *Réglages → Sauvega
 
 Projet généré par [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`project.yml`), compilé sans signature par GitHub Actions avec Xcode 26.6 :
 
-- `build-ipa.yml` : chaque changement sur `main` compile l'IPA et lance les tests unitaires en même temps, puis publie une version `v<numéro>` avec `Lemwincher.ipa` et son catalogue AltStore (`tools/altstore.py`). La première ligne du message de commit devient la nouveauté affichée dans l'app et dans AltStore.
+- `build-ipa.yml` : chaque changement sur `main` compile l'IPA et lance les tests unitaires en même temps, puis publie une version `v<numéro>` avec `Lemwincher.ipa` et son catalogue AltStore (`tools/altstore.py`, images dans `design/altstore/`). La première ligne du message de commit devient la nouveauté affichée dans l'app et dans AltStore.
 - `verifier.yml` : contrôle des types en quelques minutes, sur les branches `type/…`.
 - `captures.yml` : tests unitaires et parcours de chaque onglet sur simulateur, avec les captures d'écran, sur les branches `lab/…` ou à la demande.
 

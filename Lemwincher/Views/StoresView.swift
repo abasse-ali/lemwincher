@@ -431,6 +431,7 @@ struct ChainRankingView: View {
                 }
             }
         }
+        .startsAtTop()
         .overlay {
             if model.chainIndex == nil {
                 if model.chainIndexLoading {

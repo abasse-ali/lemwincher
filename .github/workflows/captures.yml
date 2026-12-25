@@ -95,14 +95,14 @@ jobs:
           tar -xzf produits.tgz
           ONLY=()
           for test in ${{ matrix.tests }}; do ONLY+=("-only-testing:$test"); done
-          # Simulateur à peine démarré, parfois trop lent pour lancer les tests : aucun n'a tourné, on recommence.
+          # Simulateur à peine démarré, parfois trop lent pour lancer les tests ou leur répondre : on recommence.
           for essai in 1 2 3; do
             xcodebuild test-without-building \
               -xctestrun "$(ls Products/*.xctestrun | head -1)" \
               -destination "id=${{ steps.sim.outputs.udid }}" \
               "${ONLY[@]}" > tests.log 2>&1
             STATUS=$?
-            grep -q "failed to initialize for UI testing" tests.log || break
+            grep -qE "failed to initialize for UI testing|Timed out while evaluating UI query" tests.log || break
             echo "Essai $essai : simulateur pas prêt"
           done
           grep -E "Executed [0-9]+ tests" tests.log | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
