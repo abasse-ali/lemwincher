@@ -845,9 +845,10 @@ struct ProductChoicesView: View {
                 Button("Ne plus choisir « \(choice.name) »", role: .destructive) { model.choose(nil, for: item.id) }
                     .font(.subheadline)
             }
-            if results.pricesUnavailable && !results.loading {
+            if (results.pricesUnavailable || results.catalogUnavailable) && !results.loading {
                 HStack(spacing: 10) {
-                    TroubleLabel(text: "Prix indisponibles : Open Prices ne répond pas.")
+                    TroubleLabel(text: results.pricesUnavailable ? "Prix indisponibles : Open Prices ne répond pas."
+                                                                 : "Le catalogue des produits ne répond pas.")
                     Spacer(minLength: 4)
                     Button("Réessayer") {
                         Task { await model.loadSuggestions(for: query) }
@@ -856,7 +857,7 @@ struct ProductChoicesView: View {
                     .font(.subheadline.weight(.medium))
                 }
             }
-            if results.loaded && items.isEmpty && !results.pricesUnavailable {
+            if results.loaded && items.isEmpty && !results.pricesUnavailable && !results.catalogUnavailable {
                 Text("Aucun produit trouvé pour « \(query) ».")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

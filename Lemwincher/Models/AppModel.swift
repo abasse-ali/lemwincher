@@ -834,9 +834,14 @@ final class AppModel {
         var results = suggestions[key] ?? SuggestionResults()
         if results.loading { return }
         if results.loaded && !more {
-            // Déjà chargé ; on ne recommence que si Open Prices n'avait pas répondu.
-            guard results.pricesUnavailable else { return }
-            results = SuggestionResults()
+            // Déjà chargé ; on ne recommence que ce qui n'avait pas répondu.
+            if results.pricesUnavailable {
+                results = SuggestionResults()
+            } else if results.catalogUnavailable {
+                results.loaded = false
+            } else {
+                return
+            }
         }
         if more && !results.hasMore { return }
         if pricesOnly && results.priced { return }
@@ -872,15 +877,26 @@ final class AppModel {
             return
         }
         let catalogText = SuggestionEngine.catalogText(query)
-        if !catalogText.isEmpty,
-           let page = try? await CatalogAPI.search(text: catalogText, rayon: nil, page: results.catalogPage + 1, pageSize: 10) {
-            let known = Set(results.items.map(\.id))
-            let extra = page.items
-                .filter { !known.contains($0.id) }
-                .map { ProductSuggestion(product: $0.product, offer: nil, nutriScore: $0.nutriScore) }
-            results.items += extra
-            results.catalogPage = page.page
-            results.hasMore = page.hasMore && !page.items.isEmpty
+        if !catalogText.isEmpty {
+            do {
+                let page = try await CatalogAPI.search(text: catalogText, rayon: nil, page: results.catalogPage + 1, pageSize: 10)
+                let known = Set(results.items.map(\.id))
+                let extra = page.items
+                    .filter { !known.contains($0.id) }
+                    .map { ProductSuggestion(product: $0.product, offer: nil, nutriScore: $0.nutriScore) }
+                results.items += extra
+                results.catalogPage = page.page
+                results.hasMore = page.hasMore && !page.items.isEmpty
+                results.catalogUnavailable = false
+            } catch {
+                if error.isCancellation {
+                    // Écran fermé en route : la suite au prochain dépliage.
+                    results.loading = false
+                    suggestions[key] = results
+                    return
+                }
+                results.catalogUnavailable = true
+            }
         }
         results.loading = false
         results.loaded = true

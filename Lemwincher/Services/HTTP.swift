@@ -11,9 +11,9 @@ enum APIError: LocalizedError {
             return "Trop de requêtes, réessayez dans un instant."
         case .status(let code, _) where code >= 500:
             return "Le service est momentanément indisponible (\(code))."
-        case .status(let code, let detail):
-            if let detail, !detail.isEmpty { return "Erreur \(code) : \(detail)" }
-            return "Erreur du serveur (\(code))."
+        case .status(let code, _):
+            // Le détail du serveur (en anglais, parfois tout un bloc de données) reste dans le journal.
+            return "Le service n'a pas accepté la demande (\(code))."
         }
     }
 }
@@ -90,7 +90,7 @@ enum HTTP {
         String(format: "%.1f s", Date().timeIntervalSince(start)).replacingOccurrences(of: ".", with: ",")
     }
 
-    /// Message d'erreur lisible renvoyé par l'API ({"detail": "..."}).
+    /// Ce que l'API dit de l'erreur ({"detail": "..."}), pour le journal.
     private static func errorDetail(from data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let detail = object["detail"] as? String { return detail }

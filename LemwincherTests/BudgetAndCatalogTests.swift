@@ -189,7 +189,10 @@ final class CatalogTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(UnitAmount.parse("1,5 kg")).value, 1.5, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(UnitAmount.parse("Lot de 2 x 500g")).value, 1.0, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(UnitAmount.parse("33 cl")).value, 0.33, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(UnitAmount.parse("800 gram")).value, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(UnitAmount.parse("2 x 1 litre")).value, 2, accuracy: 1e-9)
         XCTAssertNil(UnitAmount.parse("6 œufs"))
+        XCTAssertNil(UnitAmount.parse("2 grandes boîtes"))
         XCTAssertNil(UnitAmount.parse(nil))
 
         let product = Product(code: "1", name: "Eau", quantity: "6 x 1,5 L")
@@ -227,6 +230,89 @@ final class CatalogTests: XCTestCase {
 
         let page = CatalogPage(items: response.hits, total: response.count, page: 1, pageCount: 480)
         XCTAssertTrue(page.hasMore)
+    }
+
+    /// Depuis le 25 décembre 2026 : marques en « xx:… », catégories sous un autre nom, contenance chiffrée.
+    func testDecodeSearchResultsOfTheNewService() throws {
+        let json = #"""
+        {"hits": [
+          {"code": "3270190024309", "product_name_fr": "yaourt L\\'original", "brands": ["xx:delisse", "xx:marque-repere"],
+           "quantity": "800 gram", "product_quantity": 800.0, "product_quantity_unit": "g", "nutriscore_grade": "a",
+           "categories": ["en:dairies", "en:yogurts"]},
+          {"code": "3017620422003", "product_name": "Steak &quot;façon bouchère&quot;", "brands": [null],
+           "quantity": "4 x 125 g"}
+        ], "count": 1715, "page": 1, "page_count": 58}
+        """#
+        let hits = try Fixtures.snakeDecoder().decode(CatalogResponse.self, from: Fixtures.json(json)).hits
+        XCTAssertEqual(hits.count, 2)
+        XCTAssertEqual(hits[0].product.name, "Yaourt L'original")
+        XCTAssertEqual(hits[0].product.brand, "Délisse")
+        XCTAssertEqual(hits[0].product.quantity, "800 g")
+        XCTAssertEqual(hits[0].product.categories, ["en:dairies", "en:yogurts"])
+        XCTAssertEqual(hits[0].product.normalizedAmount?.value ?? 0, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(hits[1].product.name, "Steak \"façon bouchère\"")
+        XCTAssertNil(hits[1].product.brand)
+        XCTAssertEqual(hits[1].product.quantity, "4 x 125 g")
+        XCTAssertEqual(hits[1].product.normalizedAmount?.value ?? 0, 0.5, accuracy: 1e-9)
+    }
+
+    func testReadableBrands() {
+        for (raw, expected) in ["xx:Yoplait": "Yoplait", "xx:danone": "Danone", "xx:bouton-d-or": "Bouton d'Or",
+                                "xx:lay-s": "Lay's", "xx:ben-s-original": "Ben's Original", "xx:u": "U",
+                                "xx:reflets-de-france": "Reflets de France", "xx:la-baleine": "La Baleine",
+                                "xx:l-atelier-blini": "L'Atelier Blini", "xx:nestle": "Nestlé", "xx:siggi's": "siggi's",
+                                "xx:L'étal du boucher": "L'étal du boucher", " Ferrero ": "Ferrero"] {
+            XCTAssertEqual(BrandName.readable(raw), expected)
+        }
+        XCTAssertNil(BrandName.readable("xx:"))
+        XCTAssertNil(BrandName.readable(" "))
+    }
+
+    func testReadableQuantities() {
+        XCTAssertEqual(Product.readableQuantity("800 gram"), "800 g")
+        XCTAssertEqual(Product.readableQuantity("1.5000 kg"), "1,5 kg")
+        XCTAssertEqual(Product.readableQuantity("0.375 kg"), "0,375 kg")
+        XCTAssertEqual(Product.readableQuantity("400g e"), "400 g")
+        XCTAssertEqual(Product.readableQuantity("1 Litre"), "1 L")
+        XCTAssertEqual(Product.readableQuantity(" 500 g (4 x 125 g) "), "500 g (4 x 125 g)")
+        XCTAssertEqual(Product.readableQuantity("6 œufs"), "6 œufs")
+        XCTAssertNil(Product.readableQuantity("  "))
+    }
+
+    func testCatalogSearchParameters() throws {
+        let dairies = try XCTUnwrap(Rayon.all.first { $0.tag == "en:dairies" })
+        let aisle = CatalogAPI.parameters(words: "", rayon: dairies, names: .current, page: 1, pageSize: 30)
+        XCTAssertEqual(aisle["q"], #"categories:"en:dairies" countries:"en:france""#)
+        XCTAssertEqual(aisle["sort_by"], "-unique_scans_n")
+
+        let former = CatalogAPI.parameters(words: "", rayon: dairies, names: .former, page: 1, pageSize: 30)
+        XCTAssertEqual(former["q"], #"categories_tags:"en:dairies" countries_tags:"en:france""#)
+
+        // Avec des mots : par pertinence, les produits les plus scannés devant.
+        let words = CatalogAPI.parameters(words: "yaourt nature", rayon: nil, names: .current, page: 2, pageSize: 10)
+        XCTAssertEqual(words["q"], #"yaourt nature countries:"en:france" (unique_scans_n:[20 TO *]^10 OR countries:"en:france")"#)
+        XCTAssertNil(words["sort_by"])
+        XCTAssertEqual(words["page"], "2")
+
+        // Dernier recours si les noms des champs changent encore : les mots seuls.
+        XCTAssertEqual(CatalogAPI.parameters(words: "yaourt", rayon: nil, names: nil, page: 1, pageSize: 10)["q"], "yaourt")
+    }
+
+    func testSearchWordsHoldNoCommand() {
+        XCTAssertEqual(CatalogAPI.searchWords("  Yaourt : (Nature)  "), "yaourt nature")
+        XCTAssertEqual(CatalogAPI.searchWords("Riz AND NOT \"basmati\" [bio]*"), "riz and not basmati bio")
+        XCTAssertEqual(CatalogAPI.searchWords("Jus d'orange 1,5L - 100% pur"), "jus d'orange 1,5l 100% pur")
+        XCTAssertEqual(CatalogAPI.searchWords("+lait -crème /sucre/"), "lait crème sucre/")
+        XCTAssertEqual(CatalogAPI.searchWords("Pâtes à l’œuf"), "pâtes à l’œuf")
+        XCTAssertEqual(CatalogAPI.searchWords("M&M's demi-écrémé"), "m&m's demi-écrémé")
+        XCTAssertEqual(CatalogAPI.searchWords(nil), "")
+    }
+
+    /// Le détail technique d'une erreur ne s'affiche jamais : il est pour le journal.
+    func testErrorsStayReadable() {
+        let refusal = APIError.status(400, "debug : { \"es_query\" = \"<null>\"; }")
+        XCTAssertEqual(refusal.localizedDescription, "Le service n'a pas accepté la demande (400).")
+        XCTAssertFalse(APIError.status(503, "Service Unavailable").localizedDescription.contains("Unavailable"))
     }
 
     func testRayonsAreUniqueAndValid() {

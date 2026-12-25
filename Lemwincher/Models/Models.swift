@@ -127,6 +127,24 @@ struct Product: Identifiable, Codable, Hashable {
         brands?.split(separator: ",").lazy.compactMap { String($0).trimmed.nilIfBlank }.first
     }
 
+    /// Nom d'une fiche tel qu'on le lit : une majuscule au début, sans les « \' » ni les « &quot; » restés dans certaines.
+    static func readableName(_ raw: String?) -> String? {
+        guard var text = raw?.replacingOccurrences(of: "\\", with: "").trimmed, !text.isEmpty else { return nil }
+        if text.contains("&") {
+            for (code, character) in [("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"),
+                                      ("&nbsp;", " "), ("&amp;", "&")] {
+                text = text.replacingOccurrences(of: code, with: character)
+            }
+        }
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// « 800 gram » → « 800 g », « 1.5000 kg » → « 1,5 kg ». Le reste (« 4 x 125 g ») est gardé tel quel.
+    static func readableQuantity(_ raw: String?) -> String? {
+        guard let text = raw?.trimmed, !text.isEmpty else { return nil }
+        return UnitAmount.tidied(text) ?? text
+    }
+
     /// Même nom (sans tenir compte des majuscules/accents) => même produit.
     static func customCode(for name: String) -> String {
         let key = name
@@ -145,17 +163,40 @@ struct UnitAmount: Hashable {
     let unit: String
 
     init?(quantity: Double?, unit: String?) {
-        guard let quantity, quantity > 0, let raw = unit?.trimmed.lowercased() else { return nil }
-        switch raw {
-        case "g", "gr", "grammes": value = quantity / 1000; self.unit = "kg"
+        guard let quantity, quantity > 0, let short = unit.flatMap(UnitAmount.shortUnit) else { return nil }
+        switch short {
+        case "g": value = quantity / 1000; self.unit = "kg"
         case "kg": value = quantity; self.unit = "kg"
         case "mg": value = quantity / 1_000_000; self.unit = "kg"
         case "ml": value = quantity / 1000; self.unit = "L"
         case "cl": value = quantity / 100; self.unit = "L"
         case "dl": value = quantity / 10; self.unit = "L"
-        case "l": value = quantity; self.unit = "L"
+        default: value = quantity; self.unit = "L"
+        }
+    }
+
+    /// « grammes » → « g », « Litre » → « L ».
+    private static func shortUnit(_ raw: String) -> String? {
+        switch raw.trimmed.lowercased() {
+        case "g", "gr", "gram", "grams", "gramme", "grammes": return "g"
+        case "kg", "kilo", "kilos": return "kg"
+        case "l", "litre", "litres", "liter", "liters": return "L"
+        case "mg": return "mg"
+        case "ml": return "ml"
+        case "cl": return "cl"
+        case "dl": return "dl"
         default: return nil
         }
+    }
+
+    /// Une contenance simple, réécrite proprement ; nil si le texte dit autre chose (« 4 x 125 g »).
+    static func tidied(_ text: String) -> String? {
+        let ns = text as NSString
+        guard let match = wholePattern.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              let value = Double(ns.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: ".")),
+              let unit = shortUnit(ns.substring(with: match.range(at: 2))) else { return nil }
+        let number = value.formatted(.number.precision(.fractionLength(0...3)).grouping(.never).locale(Fmt.french))
+        return "\(number) \(unit)"
     }
 
     /// Lit une contenance écrite : "500 g (4 x 125 g)" -> 0,5 kg, "6x1.5L" -> 9 L, "1,5 kg" -> 1,5 kg.
@@ -177,12 +218,18 @@ struct UnitAmount: Hashable {
         return nil
     }
 
+    private static let units = "(kg|kilos?|gr?|grams?|grammes?|mg|l|litres?|liters?|cl|ml|dl)"
     private static let multipackPattern = try! NSRegularExpression(
-        pattern: #"(\d{1,2})\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gr|mg|l|cl|ml|dl)\b"#,
+        pattern: #"(\d{1,2})\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*"# + units + #"\b"#,
         options: [.caseInsensitive]
     )
     private static let singlePattern = try! NSRegularExpression(
-        pattern: #"(\d+(?:[.,]\d+)?)\s*(kg|g|gr|mg|l|cl|ml|dl)\b"#,
+        pattern: #"(\d+(?:[.,]\d+)?)\s*"# + units + #"\b"#,
+        options: [.caseInsensitive]
+    )
+    /// Tout le texte n'est qu'une contenance, avec ou sans le « e » de l'emballage : « 400 g e ».
+    private static let wholePattern = try! NSRegularExpression(
+        pattern: #"^(\d+(?:[.,]\d+)?)\s*"# + units + #"(?:\s+[e℮])?$"#,
         options: [.caseInsensitive]
     )
 

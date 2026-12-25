@@ -15,6 +15,7 @@ struct SearchView: View {
     @State private var catalogHasMore = false
     @State private var catalogLoading = false
     @State private var catalogTotal = 0
+    @State private var catalogError: String? = nil
     @State private var recent: [PriceObservation] = []
     /// Zone et heure de ces derniers prix : ils ne sont pas redemandés à chaque retour sur l'onglet.
     @State private var recentLoaded: (zone: String, date: Date)? = nil
@@ -48,7 +49,7 @@ struct SearchView: View {
             }
             .loads(for: query) {
                 await search()
-                return searchError == nil
+                return searchError == nil && catalogError == nil
             }
             .task(id: model.locationKey) {
                 async let prices: Void = loadRecentIfNeeded()
@@ -262,7 +263,10 @@ struct SearchView: View {
                     Spacer()
                 }
             }
-            if !catalogLoading && catalog.isEmpty && trimmedQuery.count >= 2 {
+            if let catalogError, !catalogLoading {
+                TroubleLabel(text: catalogError)
+                Button("Réessayer") { Task { await loadMoreCatalog() } }
+            } else if !catalogLoading && catalog.isEmpty && trimmedQuery.count >= 2 {
                 Text("Aucun produit trouvé. Essayez un autre mot ou scannez le code-barres.")
                     .foregroundStyle(.secondary)
             }
@@ -294,6 +298,7 @@ struct SearchView: View {
         catalogHasMore = false
         catalogTotal = 0
         catalogLoading = false
+        catalogError = nil
         guard q.count >= 2, !q.isBarcodeLike else {
             results = []
             searching = false
@@ -326,13 +331,19 @@ struct SearchView: View {
         guard catalogHasMore, !catalogLoading, q.count >= 2, !q.isBarcodeLike else { return }
         catalogLoading = true
         defer { catalogLoading = false }
-        guard let page = try? await CatalogAPI.search(text: q, rayon: nil, page: catalogPage + 1),
-              q == trimmedQuery else { return }
-        let known = Set(catalog.map(\.id))
-        catalog += page.items.filter { !known.contains($0.id) }
-        catalogPage = page.page
-        catalogTotal = page.total
-        catalogHasMore = page.hasMore && !page.items.isEmpty
+        do {
+            let page = try await CatalogAPI.search(text: q, rayon: nil, page: catalogPage + 1)
+            guard q == trimmedQuery else { return }
+            let known = Set(catalog.map(\.id))
+            catalog += page.items.filter { !known.contains($0.id) }
+            catalogPage = page.page
+            catalogTotal = page.total
+            catalogHasMore = page.hasMore && !page.items.isEmpty
+            catalogError = nil
+        } catch {
+            guard q == trimmedQuery, !error.isCancellation else { return }
+            catalogError = "Catalogue indisponible : \(error.localizedDescription)"
+        }
     }
 
     private func loadRecentIfNeeded() async {

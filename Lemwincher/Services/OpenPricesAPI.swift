@@ -40,9 +40,9 @@ struct OPProduct: Decodable {
             throw DecodingError.dataCorruptedError(forKey: .code, in: c, debugDescription: "code manquant")
         }
         self.code = code
-        productName = c.lossyString(.productName)
+        productName = Product.readableName(c.lossyString(.productName))
         brands = c.lossyString(.brands)
-        quantity = c.lossyString(.quantity)
+        quantity = Product.readableQuantity(c.lossyString(.quantity))
         imageUrl = c.lossyString(.imageUrl)
         priceCount = c.lossyInt(.priceCount)
         locationCount = c.lossyInt(.locationCount)
@@ -460,10 +460,10 @@ enum OpenFoodFactsAPI {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            productName = c.lossyString(.productName)
-            productNameFr = c.lossyString(.productNameFr)
+            productName = Product.readableName(c.lossyString(.productName))
+            productNameFr = Product.readableName(c.lossyString(.productNameFr))
             brands = c.lossyString(.brands)
-            quantity = c.lossyString(.quantity)
+            quantity = Product.readableQuantity(c.lossyString(.quantity))
             imageFrontSmallUrl = c.lossyString(.imageFrontSmallUrl)
             imageSmallUrl = c.lossyString(.imageSmallUrl)
             productQuantity = c.lossyDouble(.productQuantity)

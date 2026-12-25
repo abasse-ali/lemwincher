@@ -149,6 +149,7 @@ final class LemwincherUITests: XCTestCase {
         if tap("rayon-en:dairies") {
             sleep(10)
             snapshot("21-rayon-produits-laitiers")
+            XCTAssertFalse(app.buttons["Réessayer"].firstMatch.exists, "le rayon montre des produits")
             let cheapest = app.buttons["Moins chers"].firstMatch
             if cheapest.waitForExistence(timeout: 5) {
                 cheapest.tap()
@@ -201,6 +202,7 @@ final class LemwincherUITests: XCTestCase {
             search.typeText("yaourt nature\n")
             sleep(12)
             snapshot("25-recherche")
+            XCTAssertFalse(app.buttons["Réessayer"].firstMatch.exists, "le catalogue répond à la recherche")
         }
     }
 

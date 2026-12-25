@@ -79,33 +79,80 @@ struct CatalogHit: Decodable {
     let item: CatalogItem?
 
     private enum CodingKeys: String, CodingKey {
-        case code, productName, productNameFr, brands, quantity, imageFrontSmallUrl, nutriscoreGrade, categoriesTags
+        case code, productName, productNameFr, brands, quantity, productQuantity, productQuantityUnit
+        case imageFrontSmallUrl, nutriscoreGrade, categories, categoriesTags
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         guard let code = c.lossyString(.code), code.isBarcodeLike,
-              let name = c.lossyString(.productNameFr)?.nilIfBlank ?? c.lossyString(.productName)?.nilIfBlank else {
+              let name = Product.readableName(c.lossyString(.productNameFr))
+                ?? Product.readableName(c.lossyString(.productName)) else {
             item = nil
             return
         }
-        // "brands" : liste (nouvelle API) ou texte séparé par des virgules.
-        var brand: String? = nil
-        if let list = try? c.decodeIfPresent([String].self, forKey: .brands) {
-            brand = list.first?.nilIfBlank
-        } else if let text = c.lossyString(.brands) {
-            brand = Product.mainBrand(text)
-        }
+        // "brands" : liste (« xx:Yoplait ») ou texte séparé par des virgules.
+        let brands = (try? c.decode([String?].self, forKey: .brands))?.compactMap { $0 }
+            ?? c.lossyString(.brands)?.components(separatedBy: ",") ?? []
+        // Deux noms selon la version du service.
+        let categories = (try? c.decode([String].self, forKey: .categoriesTags))
+            ?? (try? c.decode([String].self, forKey: .categories))
         let grade = c.lossyString(.nutriscoreGrade)?.lowercased()
         let product = Product(code: code,
-                              name: name.trimmed,
-                              brand: brand,
-                              quantity: c.lossyString(.quantity)?.nilIfBlank,
+                              name: name,
+                              brand: brands.lazy.compactMap(BrandName.readable).first,
+                              quantity: Product.readableQuantity(c.lossyString(.quantity)),
                               imageURL: c.lossyString(.imageFrontSmallUrl),
-                              unitQuantity: nil,
-                              unitName: nil,
-                              categories: try? c.decodeIfPresent([String].self, forKey: .categoriesTags))
+                              unitQuantity: c.lossyDouble(.productQuantity),
+                              unitName: c.lossyString(.productQuantityUnit),
+                              categories: categories)
         item = CatalogItem(product: product,
                            nutriScore: ["a", "b", "c", "d", "e"].contains(grade ?? "") ? grade : nil)
     }
+}
+
+/// Une marque telle que la donne le catalogue (« xx:Yoplait », ou en raccourci « xx:bouton-d-or ») → telle qu'on la lit.
+enum BrandName {
+    static func readable(_ raw: String) -> String? {
+        let name = raw.trimmed.replacingOccurrences(of: "^[a-z]{2}:", with: "", options: .regularExpression).trimmed
+        guard !name.isEmpty else { return nil }
+        // Écrite par une personne : gardée telle quelle.
+        guard name.range(of: "^[a-z0-9]+(-[a-z0-9]+)*$", options: .regularExpression) != nil else { return name }
+        if let known = known[name] { return known }
+        if name.count <= 2 { return name.uppercased() }
+
+        var words: [String] = []
+        var elided = ""
+        let pieces = name.split(separator: "-").map(String.init)
+        for (index, piece) in pieces.enumerated() {
+            let next = index + 1 < pieces.count ? pieces[index + 1] : ""
+            if piece == "s", let last = words.popLast() {
+                // « lay-s » → « Lay's »
+                words.append(last + "'s")
+            } else if ["d", "l"].contains(piece), let letter = next.first, "aeiouyh".contains(letter) {
+                // « bouton-d-or » → « Bouton d'Or »
+                elided = (words.isEmpty ? piece.uppercased() : piece) + "'"
+            } else {
+                let small = !words.isEmpty && elided.isEmpty && smallWords.contains(piece)
+                words.append(elided + (small ? piece : piece.prefix(1).uppercased() + piece.dropFirst()))
+                elided = ""
+            }
+        }
+        return words.joined(separator: " ")
+    }
+
+    private static let smallWords: Set<String> = ["a", "au", "aux", "de", "des", "di", "du", "en", "et", "la", "le", "les",
+                                                  "nos", "qui", "sur"]
+
+    /// Marques courantes que leur raccourci ne permet pas de deviner (accents, signes).
+    private static let known = [
+        "benedicta": "Bénédicta", "brets": "Bret's", "c-est-qui-le-patron": "C'est qui le Patron ?!",
+        "coca-cola": "Coca-Cola", "coeur-de-lion": "Cœur de Lion", "connetable": "Connétable",
+        "cote-d-or": "Côte d'Or", "d-aucy": "d'aucy", "delisse": "Délisse", "elle-vire": "Elle & Vire",
+        "ethiquable": "Éthiquable", "fin-carre": "Fin Carré", "gerble": "Gerblé", "hepar": "Hépar",
+        "itineraire-de-nos-regions": "Itinéraire de nos Régions", "j-d-gross": "J. D. Gross",
+        "jardin-bio-etic": "Jardin Bio étic", "m-m-s": "M&M's", "maitre-coq": "Maître Coq",
+        "marque-repere": "Marque Repère", "nescafe": "Nescafé", "nestle": "Nestlé", "paturages": "Pâturages",
+        "president": "Président", "saint-eloi": "Saint Éloi", "st-moret": "St Môret",
+    ]
 }

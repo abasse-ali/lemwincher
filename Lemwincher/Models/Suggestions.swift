@@ -56,6 +56,8 @@ struct SuggestionResults {
     var priced = false
     /// Open Prices n'a pas répondu : les prix sont à recharger (bouton Réessayer, ou au prochain dépliage).
     var pricesUnavailable = false
+    /// Même chose pour le catalogue complet : la liste s'arrête aux produits qui ont un prix.
+    var catalogUnavailable = false
 
     /// Les prix ne sont pas encore arrivés (et Open Prices n'a pas dit non).
     var pricing: Bool { !priced && (loading || !pricesUnavailable) }
