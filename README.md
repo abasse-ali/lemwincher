@@ -72,6 +72,12 @@ Sideloadly la renouvelle ensuite tout seul si Sideloadly Daemon démarre avec Wi
 
 L'accueil annonce « Nouvelle version prête » : un bouton ouvre AltStore, qui l'installe par-dessus. Avec Sideloadly, refaire les étapes 1 et 4. La date de fin, la recherche de nouvelle version et les rappels sont dans *Réglages → Installation*.
 
+### Notifications
+
+Baisses de prix des produits et des rayons suivis, produits rappelés, nouvelle version : l'app cherche quand on l'ouvre, et aussi quand elle est fermée, si l'iPhone la réveille. Il le fait quand il le décide, jamais si on l'a fermée en la balayant vers le haut, ni en mode économie d'énergie.
+
+Pour une vérification chaque jour à la même heure : app **Raccourcis** → *Automatisation* → *Heure de la journée*, chaque jour, sans confirmation, puis l'action **Vérifier les prix** de Lemwincher. Ces étapes et une notification d'essai sont dans l'app, *Réglages → Notifications*.
+
 ## D'où viennent les données
 
 Gratuites, sans clé ni compte :

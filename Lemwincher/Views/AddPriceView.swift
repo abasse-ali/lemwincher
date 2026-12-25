@@ -104,7 +104,7 @@ struct AddPriceView: View {
                         }
                         TextField("Nom du produit", text: $name, axis: .vertical)
                             .lineLimit(1...3)
-                        if lookingUp { ProgressView() }
+                        if lookingUp { Spinner() }
                     }
                     TextField("Marque (facultatif)", text: $brand)
                     TextField("Code-barres (facultatif)", text: $barcode)
@@ -122,7 +122,7 @@ struct AddPriceView: View {
                         TextField("0,00", text: $priceText)
                             .keyboardType(.decimalPad)
                             .font(.largeTitle.bold())
-                        if reading { ProgressView() }
+                        if reading { Spinner() }
                         Text(Fmt.symbol(model.settings.currency))
                             .font(.title2)
                             .foregroundStyle(.secondary)

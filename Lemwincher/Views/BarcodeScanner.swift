@@ -38,7 +38,7 @@ struct BarcodeScannerSheet: View {
                     }
                     .environment(\.colorScheme, .dark)
                 case .none:
-                    ProgressView().tint(Color.white)
+                    Spinner().tint(Color.white)
                 }
             }
             .safeAreaInset(edge: .bottom) {

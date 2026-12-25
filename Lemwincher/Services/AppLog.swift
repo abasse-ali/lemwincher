@@ -148,6 +148,12 @@ final class AppLog {
         return lines.joined(separator: "\n")
     }
 
+    /// Tout de suite : iOS va rendormir l'app.
+    func saveNow() {
+        guard let fileURL, let data = try? JSONEncoder().encode(entries) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+
     /// Enregistre au plus une fois toutes les 2 secondes, sans bloquer l'affichage.
     private func scheduleSave() {
         guard let fileURL, !saveScheduled else { return }

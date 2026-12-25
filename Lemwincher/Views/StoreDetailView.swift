@@ -170,7 +170,7 @@ struct StoreDetailView: View {
             if observations.isEmpty {
                 if loading {
                     HStack(spacing: 10) {
-                        ProgressView()
+                        Spinner()
                         Text("Chargement des prix…").foregroundStyle(.secondary)
                     }
                 } else if let trouble {

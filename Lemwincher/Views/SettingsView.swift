@@ -56,6 +56,11 @@ struct SettingsView: View {
 
                 Section {
                     NavigationLink {
+                        NotificationsPage()
+                    } label: {
+                        row("Notifications", "bell")
+                    }
+                    NavigationLink {
                         InstallationPage()
                     } label: {
                         row("Installation", "arrow.down.app", UpdateWatch.shared.available != nil ? "Nouvelle version"
@@ -178,7 +183,7 @@ private struct AreaPage: View {
                         .submitLabel(.search)
                         .onSubmit { Task { await searchAddress() } }
                     if searching {
-                        ProgressView()
+                        Spinner()
                     } else if !address.trimmed.isEmpty {
                         Button("Chercher") { Task { await searchAddress() } }
                             .buttonStyle(.borderless)
@@ -387,7 +392,7 @@ private struct SharingPage: View {
                             if await account.login(username: username, password: password) { password = "" }
                         }
                     } label: {
-                        if account.isWorking { ProgressView() } else { Text("Se connecter") }
+                        if account.isWorking { Spinner() } else { Text("Se connecter") }
                     }
                     .disabled(account.isWorking || username.trimmed.isEmpty || password.isEmpty)
                     if let error = account.lastError { TroubleLabel(text: error) }

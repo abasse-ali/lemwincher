@@ -2,14 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Vérification des prix suivis en arrière-plan (voir Notifier.refreshTaskID). -->
+	<!-- Vérifications faites app fermée, un réveil court et un long (Services/AwayCheck.swift). -->
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.lemwincher.app.refresh</string>
+		<string>com.lemwincher.app.rayons</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
+		<string>processing</string>
 	</array>
 	<!-- Minuteurs du mode cuisine dans la Dynamic Island et sur l'écran verrouillé. -->
 	<key>NSSupportsLiveActivities</key>

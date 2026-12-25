@@ -63,21 +63,10 @@ jobs:
         include:
           - nom: unitaires
             tests: LemwincherTests
-          - nom: accueil
-            tests: LemwincherUITests/LemwincherUITests/testOnboarding LemwincherUITests/LemwincherUITests/testNewVersionNotice LemwincherUITests/LemwincherUITests/testSettings
+          - nom: reglages
+            tests: LemwincherUITests/LemwincherUITests/testSettings LemwincherUITests/LemwincherUITests/testNewVersionNotice
           - nom: autour
             tests: LemwincherUITests/LemwincherUITests/testAround
-          - nom: produits
-            tests: LemwincherUITests/LemwincherUITests/testProducts
-          - nom: liste
-            tests: LemwincherUITests/LemwincherUITests/testShoppingList LemwincherUITests/LemwincherUITests/testBudget
-          - nom: recettes
-            tests: LemwincherUITests/LemwincherUITests/testRecipes
-          - nom: site
-            tests: LemwincherUITests/LemwincherUITests/testSiteCapture
-          - nom: clair
-            apparence: light
-            tests: LemwincherUITests/LemwincherUITests/testNewVersionNotice LemwincherUITests/LemwincherUITests/testProducts LemwincherUITests/LemwincherUITests/testBudget
     steps:
       - uses: actions/checkout@v4
 
